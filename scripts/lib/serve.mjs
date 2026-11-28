@@ -38,7 +38,8 @@ async function handleLocal(urlPath, res) {
   // Loaded on demand, so a problem in the full-text code cannot take down the rest of the site.
   const fulltext = await import('./fulltext/index.mjs');
   if (urlPath === '/local/fulltext/index.json') {
-    return sendJson(res, 200, fulltext.fulltextStatus().map((s) => ({ id: s.paper_id, progress: s.progress, license: s.license.label })));
+    const readable = fulltext.fulltextStatus().filter((s) => !s.error);
+    return sendJson(res, 200, readable.map((s) => ({ id: s.paper_id, progress: s.progress, license: s.license.label })));
   }
   const read = /^\/local\/fulltext\/([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/.exec(urlPath);
   if (read && fulltext.hasFulltext(read[1])) return sendJson(res, 200, fulltext.readerData(read[1]));

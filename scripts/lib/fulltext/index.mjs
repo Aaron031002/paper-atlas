@@ -124,6 +124,7 @@ function statusOf(id) {
     pendingChars += charsOf(u.text);
   }
   const rejected = Object.keys(translations.rejected || {}).filter((k) => pendingKeys.has(k)).length;
+  const kept = Object.values(translations.entries).filter((e) => e.keep).length;
   const engines = [...new Set(Object.values(translations.entries).map((e) => e.engine))];
   return {
     paper_id: id,
@@ -134,6 +135,7 @@ function statusOf(id) {
     progress: progressOf(source, translations),
     pending_chars: pendingChars,
     rejected,
+    kept,
     engines,
     agent_allowed: source.license.class === 'open',
   };
@@ -142,7 +144,10 @@ function statusOf(id) {
 /** Progress for one paper, or for every imported paper. */
 export function fulltextStatus(id) {
   if (id) return statusOf(id);
-  return listFulltexts().map(statusOf);
+  // A broken folder is reported on its own line instead of failing the whole list.
+  return listFulltexts().map((paperId) => {
+    try { return statusOf(paperId); } catch (error) { return { paper_id: paperId, error: error.message }; }
+  });
 }
 
 /** What each ⟦n⟧ in a unit stands for, so the translator can place it. */

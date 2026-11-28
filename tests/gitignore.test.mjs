@@ -17,6 +17,8 @@ try { git('rev-parse', '--git-dir'); } catch { isRepo = false; }
 test('no source file is ignored by .gitignore', { skip: !isRepo && 'not a git checkout' }, () => {
   const ignored = git('ls-files', '--others', '--ignored', '--exclude-standard', '--',
     'scripts', 'mcp', 'site/js', 'site/index.html', 'site/styles.css', 'prompts', '.claude', 'tests', 'config/domain.json')
-    .split('\n').filter(Boolean);
+    .split('\n')
+    // Only project files count; operating-system clutter such as .DS_Store is ignored on purpose.
+    .filter((f) => /\.(mjs|js|css|html|md|json)$/.test(f));
   assert.deepEqual(ignored, []);
 });

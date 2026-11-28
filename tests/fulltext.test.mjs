@@ -351,3 +351,32 @@ test('OpenAI-compatible endpoint: a dropped connection keeps finished work and r
   assert.equal(resumed.translated, 1);
   assert.equal(ft.fulltextStatus(id).progress.done, 3);
 });
+
+test('DeepL: a 400 caused by settings stops the run instead of blaming every paragraph', async () => {
+  const id = 'wei2022-chain-of-thought';
+  await ft.importFulltext(id, { html: MINI, fetchImpl: noNetwork });
+  let calls = 0;
+  const badSetting = async () => { calls += 1; return jsonResponse(400, { message: "Bad request. Reason: Value for 'formality' not supported." }); };
+  const result = await engines.translateWithEngine(id, {
+    engine: 'deepl', fetchImpl: badSetting, settings: { deepl: { formality: 'less' } }, env: { DEEPL_API_KEY: 'k:fx' }, wait: async () => {},
+  });
+  assert.match(result.stopped, /formality/);
+  assert.equal(result.rejected.length, 0);
+  assert.equal(calls, 1);
+  assert.equal(ft.fulltextStatus(id).rejected, 0);
+});
+
+test('one broken full text does not hide the others', () => {
+  const dir = path.join(process.env.ATLAS_FULLTEXT_DIR, 'hu2021-lora');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'source.json'), '{ not json');
+  const list = ft.fulltextStatus();
+  const broken = list.find((s) => s.paper_id === 'hu2021-lora');
+  assert.ok(broken.error);
+  assert.ok(list.some((s) => s.paper_id === OPEN_ID && !s.error));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('status reports how many paragraphs were kept in the original', () => {
+  assert.ok(ft.fulltextStatus(UNITS_ID).kept >= 1);
+});

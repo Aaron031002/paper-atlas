@@ -110,7 +110,8 @@ async function fulltextCommand([sub, id, file], flags, json) {
       const rows = Array.isArray(status) ? status : [status];
       if (!rows.length) return show('還沒有匯入任何全文。用 fulltext import <id> 匯入。');
       for (const s of rows) {
-        show(`${s.paper_id}\n  授權：${s.license.label}（${s.license.source === 'user' ? '使用者指定；' : ''}${s.agent_allowed ? '可由 agent 翻譯' : '只能用翻譯工具翻譯'}）\n  進度：${s.progress.done} / ${s.progress.total} 段，待翻約 ${s.pending_chars} 字元${s.rejected ? `\n  被翻譯工具退回：${s.rejected} 段（再翻一次要加 --retry-rejected）` : ''}${s.engines.length ? `\n  譯者：${s.engines.join('、')}` : ''}`);
+        if (s.error) { show(`${s.paper_id}\n  無法讀取：${s.error}`); continue; }
+        show(`${s.paper_id}\n  授權：${s.license.label}（${s.license.source === 'user' ? '使用者指定；' : ''}${s.agent_allowed ? '可由 agent 翻譯' : '只能用翻譯工具翻譯'}）\n  進度：${s.progress.done} / ${s.progress.total} 段，待翻約 ${s.pending_chars} 字元${s.kept ? `\n  保留原文：${s.kept} 段` : ''}${s.rejected ? `\n  被翻譯工具退回：${s.rejected} 段（再翻一次要加 --retry-rejected）` : ''}${s.engines.length ? `\n  譯者：${s.engines.join('、')}` : ''}`);
       }
       return undefined;
     }

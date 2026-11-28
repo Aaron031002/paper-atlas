@@ -90,6 +90,13 @@ async function deeplUsage(key, settings, fetchImpl) {
   } catch { return null; }
 }
 
+/** Whether a DeepL 400 is about the text sent (one paragraph) rather than the request settings. */
+function blamesInput(message) {
+  const m = String(message || '');
+  if (/formality|target_lang|source_lang|glossary|auth|model_type|split_sentences/i.test(m)) return false;
+  return /tag|pars|xml|\btext\b|'text'/i.test(m);
+}
+
 async function translateDeepl(id, units, { settings, env, fetchImpl, wait }) {
   const key = env.DEEPL_API_KEY;
   if (!key) {
@@ -110,9 +117,9 @@ async function translateDeepl(id, units, { settings, env, fetchImpl, wait }) {
       ...(settings.deepl?.formality ? { formality: settings.deepl.formality } : {}),
     };
     const { data, status, error } = await postJson(fetchImpl, url, { Authorization: `DeepL-Auth-Key ${key}` }, body, { wait });
-    if (!data && status === 400) {
-      // DeepL refused something in this batch. Split it until the paragraph at fault is
-      // found, so one odd paragraph does not block the whole paper.
+    if (!data && status === 400 && blamesInput(error)) {
+      // DeepL refused something in this batch's text. Split it until the paragraph at
+      // fault is found, so one odd paragraph does not block the whole paper.
       if (batch.length > 1) {
         const half = Math.ceil(batch.length / 2);
         return (await send(batch.slice(0, half))) && send(batch.slice(half));
