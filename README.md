@@ -204,8 +204,8 @@ node scripts/atlas.mjs <command> [options]
 | `fulltext import <id> [--html 檔案] [--url 網址] [--license 授權網址]` | 匯入一篇庫內 paper 的全文（arXiv HTML 版，或你存下的 HTML 檔） |
 | `fulltext status [<id>]` | 匯入了哪些、授權、翻譯進度、還要翻多少字元 |
 | `fulltext pending <id> [--limit 20]` | 給 agent 用：取出待翻段落（只限開放授權） |
-| `fulltext apply <id> <file.json \| ->` | 給 agent 用：寫入譯文 `[{"key","text"}]`，檢查佔位符後存檔 |
-| `fulltext translate <id> [--engine deepl\|openai] [--limit n] [--dry-run]` | 用設定的翻譯工具翻譯（任何授權）；`--dry-run` 只算字元數 |
+| `fulltext apply <id> <file.json \| ->` | 給 agent 用：寫入譯文 `[{"key","text"}]`（或 `{"items":[…],"glossary":{…}}`，一併記下術語表），檢查佔位符後存檔 |
+| `fulltext translate <id> [--engine deepl\|openai] [--limit n] [--dry-run] [--retry-rejected]` | 用設定的翻譯工具翻譯（任何授權）；`--dry-run` 只算字元數；曾被退回的段落預設跳過 |
 | `sync-mode [local\|commit\|push]` | 不加參數：顯示這台電腦改完資料後的收尾方式與步驟。加參數：設定這台電腦的收尾方式 |
 | `validate` | 檢查格式、重複與關聯 |
 | `build` | 驗證後產生 `site/data/` |
@@ -372,7 +372,7 @@ MCP server 不執行 git。要不要 commit、push 由 `atlas_sync_mode` 回報�
 
 **全文從哪裡來：** arXiv 的 HTML 版（`arxiv.org/html/<id>`，找不到時用 ar5iv）。連不到 arXiv 的環境，可以在瀏覽器把那一頁存成「網頁，僅限 HTML」，再用 `fulltext import <id> --html <檔案>` 匯入。沒有 HTML 版的論文目前不支援。
 
-**誰來翻譯：** 匯入時會讀取論文的授權。
+**誰來翻譯：** 匯入時從 arXiv 讀取論文的授權（只看頁首與摘要頁，論文內文裡的連結不算）。ar5iv 頁面或離線匯入時可能查不到，可以用 `--license <授權網址>` 補上，閱讀頁會標示「使用者指定」；arXiv 有標示授權時，`--license` 不能取代它。
 
 | 授權 | 翻譯方式 |
 |---|---|
@@ -391,7 +391,12 @@ MCP server 不執行 git。要不要 commit、push 由 `atlas_sync_mode` 回報�
 
 金鑰只從環境變數讀取，不寫進任何檔案。執行前可以先用 `fulltext translate <id> --dry-run` 看要翻多少字元（用 DeepL 時也會顯示本月已用量）。
 
-**只翻一次：** 譯文以「段落原文」為鍵存在 `fulltext/<id>/zh.json`。已翻過的段落不會再送出翻譯；中途停下（例如 DeepL 額度用完）下次會從斷點繼續；論文改版重新匯入時，沒變的段落沿用原本的譯文。
+**只翻一次：** 譯文以「段落原文」為鍵存在 `fulltext/<id>/zh.json`。
+
+- 已翻過的段落不會再送出翻譯；中途停下（例如 DeepL 額度用完、連線中斷），下次會從斷點繼續。
+- 翻譯工具退回的段落會被記下，之後預設跳過，不會重複計費；要重試時加 `--retry-rejected`。
+- agent 翻譯時選定的術語譯名存成這篇的術語表，之後接手的 agent 會沿用。
+- 論文改版重新匯入時，沒變的段落沿用原本的譯文。
 
 **為什麼線上看不到：**
 
@@ -400,7 +405,7 @@ MCP server 不執行 git。要不要 commit、push 由 `atlas_sync_mode` 回報�
 3. 線上網站拿不到 `/local/` 的資料，就不顯示「對照閱讀」按鈕；直接開 `#/read/<id>` 只會看到「只在你的電腦上可用」的說明。
 4. 萬一全文被加入 git，或 `site/local/` 存在，`validate` 與 `build` 都會失敗；在 Vercel 與 GitHub Actions 上，只要 checkout 裡出現 `fulltext/` 也會失敗，網站不會部署。但 GitHub 上的 repo 在 push 當下就公開了，所以真正的防線是第 1 點：不要把它加進 git。
 
-`serve` 預設只監聽 `127.0.0.1`，同一個網路的其他裝置連不進來。
+`serve` 預設只監聽 `127.0.0.1`，同一個網路的其他裝置連不進來；它也只回應網址是 `localhost`、`127.0.0.1` 的請求，其他網頁無法借道你的瀏覽器讀取全文（DNS rebinding）。
 
 ---
 
@@ -465,6 +470,7 @@ paper-atlas/
 │       ├── validate.mjs         格式驗證
 │       ├── library.mjs          所有操作的實作（CLI 與 MCP 共用）
 │       ├── build.mjs            產生網站資料與圖譜
+│       ├── serve.mjs            本機預覽伺服器（含只在本機的 /local/）
 │       ├── html.mjs             不依賴套件的 HTML 解析器
 │       └── fulltext/            全文：解析（extract）、授權（license）、存檔（store）、翻譯工具（engines）
 ├── mcp/

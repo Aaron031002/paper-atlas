@@ -18,7 +18,8 @@ export const ENGINE_SYSTEM_PROMPT = `你是學術論文的翻譯。把使用者�
 2. ⟦1⟧、⟦2⟧ 這類符號代表數學式或引用，必須原樣保留在譯文中對應的位置，數量與編號都不能變。
 3. 模型、方法、資料集與程式名稱保留英文（例如 Transformer、BERT、GSM8K）。常見術語用台灣慣用譯法，第一次出現時可在括號附上英文。
 4. 數字、單位與符號照原文。
-5. 只輸出譯文本身，不要加說明、引號或標題。`;
+5. 論文拿來當例子或研究對象的句子與詞（例如測試句、其他語言的例詞）保留原文。
+6. 只輸出譯文本身，不要加說明、引號或標題。`;
 
 const xmlEscape = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const xmlUnescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
