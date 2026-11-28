@@ -4,6 +4,10 @@ site/data/
 # Research-advice reports stay on this machine unless published on purpose.
 advice-private/
 
+# Full texts and translations of papers: for reading on this machine only.
+# Never commit them; validate fails if any file under fulltext/ is tracked.
+fulltext/
+
 # This machine's own sync setting (node scripts/atlas.mjs sync-mode).
 config/local.json
 

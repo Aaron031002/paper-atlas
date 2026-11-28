@@ -1,8 +1,41 @@
 // Checks a paper record against the fixed format. The format itself lives in
 // config/domain.json (categories, relation types, intro sections), so adding a
 // section or a category there needs no change here.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { findDuplicatePairs } from './identity.mjs';
-import { SYNC_MODES } from './store.mjs';
+import { SYNC_MODES, ROOT } from './store.mjs';
+
+/**
+ * Paper full texts, translations and private advice must stay on this machine.
+ * Returns an error for each one that git is tracking, or that sits where the
+ * deployed site would serve it.
+ */
+const PRIVATE_DIRS = ['fulltext', 'advice-private'];
+
+export function privateDataLeaks(root = ROOT, env = process.env) {
+  const errors = [];
+  // Vercel and GitHub Actions only check out committed files (and may have no .git), so a private folder there was committed.
+  if (env.VERCEL || env.GITHUB_ACTIONS) {
+    const present = PRIVATE_DIRS.filter((d) => fs.existsSync(path.join(root, d)));
+    if (present.length) {
+      errors.push(`部署或 CI 的環境裡出現了只能留在本機的資料夾：${present.map((d) => `${d}/`).join('、')}。這表示它們被 commit 了；請執行 git rm -r --cached ${present.join(' ')} 後再 commit。`);
+    }
+  }
+  let tracked = [];
+  try {
+    tracked = execFileSync('git', ['ls-files', '--', ...PRIVATE_DIRS, 'site/local'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split('\n').filter(Boolean);
+  } catch { /* not a git checkout (e.g. a ZIP download): nothing can be pushed from here */ }
+  if (tracked.length) {
+    errors.push(`這些檔案只能留在本機，卻被加入了 git：${tracked.slice(0, 5).join('、')}${tracked.length > 5 ? ` 等 ${tracked.length} 個` : ''}。請執行 git rm -r --cached fulltext advice-private 後再 commit，並確認 .gitignore 仍包含 fulltext/ 與 advice-private/。`);
+  }
+  if (fs.existsSync(path.join(root, 'site', 'local'))) {
+    errors.push('site/local/ 不應該存在：site/ 會被部署到線上，全文與譯文只能由本機的 serve 提供。請刪除 site/local/。');
+  }
+  return errors;
+}
 
 const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const DATE_PATTERN = /^\d{4}(-\d{2}(-\d{2})?)?$/;
@@ -147,7 +180,7 @@ export function validatePaper(paper, config, { knownIds = null } = {}) {
 /** Validate the whole library: each paper, plus cross-paper rules. */
 export function validateLibrary(papers, config) {
   const knownIds = new Set(papers.map((p) => p.id));
-  const report = { errors: [], warnings: [] };
+  const report = { errors: [...privateDataLeaks()], warnings: [] };
 
   for (const paper of papers) {
     const label = paper.id || paper.__file || '(未命名)';

@@ -2,11 +2,15 @@
 // Starts the MCP server, speaks the protocol to it, and checks the answers.
 // Read-only: it never adds or changes papers. Run: node mcp/selftest.mjs
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const serverPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'server.mjs');
-const child = spawn(process.execPath, [serverPath], { stdio: ['pipe', 'pipe', 'inherit'] });
+// Point full-text storage at an empty folder so the test never sees or touches real full texts.
+const fulltextDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-selftest-'));
+const child = spawn(process.execPath, [serverPath], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ATLAS_FULLTEXT_DIR: fulltextDir } });
 
 const pending = new Map();
 let buffer = '';
@@ -86,6 +90,11 @@ try {
   const refs = await call('atlas_missing_references', { min_cited_by: 2 });
   check('atlas_missing_references', Array.isArray(refs.data), `${refs.data.length} 筆`);
 
+  const ftStatus = await call('atlas_fulltext_status');
+  check('atlas_fulltext_status', Array.isArray(ftStatus.data) && ftStatus.data.length === 0);
+  const ftPending = await call('atlas_fulltext_pending', { id: papers[0]?.id || 'vaswani2017-attention' });
+  check('atlas_fulltext_pending 對未匯入的 paper 回報錯誤', ftPending.isError === true && /fulltext import/.test(ftPending.data));
+
   const sync = await call('atlas_sync_mode');
   check('atlas_sync_mode', ['local', 'commit', 'push'].includes(sync.data.mode) && Array.isArray(sync.data.steps), `${sync.data.mode}（${sync.data.source}）`);
 
@@ -101,6 +110,7 @@ try {
   check('selftest', false, error.message);
 } finally {
   child.kill();
+  fs.rmSync(fulltextDir, { recursive: true, force: true });
 }
 
 console.log(failed ? `\n${failed} 項失敗` : '\n全部通過');

@@ -7,6 +7,8 @@ import * as lib from './lib/library.mjs';
 import { build } from './lib/build.mjs';
 import { validateLibrary } from './lib/validate.mjs';
 import { PATHS, loadConfig, loadPapers, readPrompt } from './lib/store.mjs';
+import * as fulltext from './lib/fulltext/index.mjs';
+import { translateWithEngine } from './lib/fulltext/engines.mjs';
 
 const HELP = `Paper Atlas CLI
 
@@ -22,7 +24,8 @@ const HELP = `Paper Atlas CLI
   refs [--min-cited-by n] [--cited-by id,id] [--limit n]
                                     被庫內 paper 引用、但尚未收錄的文獻
   history [--limit n]               過去的搜尋紀錄
-  prompt <paper-intro|research-advice>   印出 prompt 全文
+  prompt <paper-intro|research-advice|fulltext-translate>
+                                    印出 prompt 全文
 
 新增（每次找 paper 都要照這個順序）
   check --title "…" [--arxiv id] [--doi id]
@@ -38,12 +41,23 @@ const HELP = `Paper Atlas CLI
                                     預設存到 advice-private/（不進 git）；--publish 才會出現在網站
                                     檔名給 - 表示從標準輸入讀取報告本文
 
+全文對照閱讀（只在本機；全文與譯文存在不進 git 的 fulltext/）
+  fulltext import <id> [--html 檔案] [--url 網址] [--license 授權網址]
+                                    從 arXiv HTML 版（或存下的 HTML 檔）匯入全文
+  fulltext status [<id>]            匯入了哪些、授權、翻譯進度、還要翻多少字元
+  fulltext pending <id> [--limit 20]
+                                    agent 用：取出待翻段落（只限開放授權的論文）
+  fulltext apply <id> <file.json>   agent 用：寫入譯文 [{"key","text"}]，檢查佔位符後存檔
+  fulltext translate <id> [--engine deepl|openai] [--limit n] [--dry-run]
+                                    用設定的翻譯工具翻譯（任何授權皆可；金鑰從環境變數讀取）
+
 維護
   sync-mode [local|commit|push]     不加參數：顯示這台電腦改完資料後的收尾方式與步驟
                                     加參數：設定這台電腦的收尾方式（存在不進 git 的 config/local.json）
   validate                          檢查所有 paper 的格式、重複與關聯
   build                             validate 後產生 site/data/（網站讀的資料）
-  serve [--port 4173]               build 後在本機預覽網站
+  serve [--port 4173] [--host 127.0.0.1]
+                                    build 後在本機預覽網站；對照閱讀頁只在這裡看得到
 
 所有指令加上 --json 會輸出 JSON。`;
 
@@ -72,22 +86,82 @@ function printCards(cards) {
   }
 }
 
-function serve(port) {
+function serve(port, host = '127.0.0.1') {
   const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml' };
+  const sendJson = (res, status, value) => {
+    res.writeHead(status, { 'Content-Type': types['.json'], 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(value));
+  };
   http
     .createServer((req, res) => {
       const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+      // Full texts and translations exist only here, on this machine. The deployed
+      // site is static and has no /local/ path, so the reading page is not available there.
+      if (urlPath === '/local/fulltext/index.json') {
+        return sendJson(res, 200, fulltext.fulltextStatus().map((s) => ({ id: s.paper_id, progress: s.progress, license: s.license.label })));
+      }
+      const read = /^\/local\/fulltext\/([a-z0-9-]+)\.json$/.exec(urlPath);
+      if (read) {
+        if (!fulltext.hasFulltext(read[1])) return sendJson(res, 404, { error: 'not imported' });
+        try { return sendJson(res, 200, fulltext.readerData(read[1])); } catch (error) { return sendJson(res, 500, { error: error.message }); }
+      }
       let file = path.normalize(path.join(PATHS.site, urlPath));
       if (!file.startsWith(PATHS.site)) { res.writeHead(403); return res.end(); }
       if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
       if (!fs.existsSync(file)) { res.writeHead(404); return res.end('Not found'); }
       res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      fs.createReadStream(file).pipe(res);
+      return fs.createReadStream(file).pipe(res);
     })
-    .listen(port, () => console.log(`Paper Atlas 預覽：http://localhost:${port}`));
+    .listen(port, host, () => {
+      console.log(`Paper Atlas 預覽：http://localhost:${port}`);
+      if (host !== '127.0.0.1' && host !== 'localhost') console.warn(`注意：綁定在 ${host}，同一個網路上的其他人也看得到對照閱讀頁（論文全文與譯文）。`);
+    });
 }
 
-function main() {
+async function fulltextCommand([sub, id, file], flags, json) {
+  const show = (value) => out(value);
+  switch (sub) {
+    case 'import': {
+      if (!id) throw new Error('用法：fulltext import <id> [--html 檔案] [--url 網址] [--license 授權網址]');
+      return show(await fulltext.importFulltext(id, { html: flags.html, url: flags.url, license: flags.license }));
+    }
+    case 'status': {
+      const status = fulltext.fulltextStatus(id);
+      if (json) return show(status);
+      const rows = Array.isArray(status) ? status : [status];
+      if (!rows.length) return show('還沒有匯入任何全文。用 fulltext import <id> 匯入。');
+      for (const s of rows) {
+        show(`${s.paper_id}\n  授權：${s.license.label}（${s.agent_allowed ? '可由 agent 翻譯' : '只能用翻譯工具翻譯'}）\n  進度：${s.progress.done} / ${s.progress.total} 段，待翻約 ${s.pending_chars} 字元${s.engines.length ? `\n  譯者：${s.engines.join('、')}` : ''}`);
+      }
+      return undefined;
+    }
+    case 'pending': {
+      if (!id) throw new Error('用法：fulltext pending <id> [--limit 20]');
+      return show(fulltext.pendingUnits(id, { limit: Number(flags.limit) || 20 }));
+    }
+    case 'apply': {
+      if (!id || !file) throw new Error('用法：fulltext apply <id> <file.json>（內容：[{"key": "...", "text": "..."}]）');
+      const items = JSON.parse(fs.readFileSync(file === '-' ? 0 : file, 'utf8'));
+      const result = fulltext.applyAgentTranslations(id, items);
+      if (result.rejected.length) process.exitCode = 1;
+      return show(result);
+    }
+    case 'translate': {
+      if (!id) throw new Error('用法：fulltext translate <id> [--engine deepl|openai] [--limit n] [--dry-run]');
+      const result = await translateWithEngine(id, {
+        engine: typeof flags.engine === 'string' ? flags.engine : undefined,
+        limit: flags.limit ? Number(flags.limit) : undefined,
+        dryRun: Boolean(flags['dry-run']),
+      });
+      if (result.stopped) process.exitCode = 1;
+      return show(result);
+    }
+    default:
+      throw new Error('用法：fulltext <import|status|pending|apply|translate> …（執行 node scripts/atlas.mjs help 看說明）');
+  }
+}
+
+async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const { positional, flags } = parseArgs(rest);
   const json = Boolean(flags.json);
@@ -186,8 +260,10 @@ function main() {
     case 'serve': {
       const result = build();
       if (!result.ok) { result.errors.forEach((e) => console.error(`錯誤  ${e}`)); process.exitCode = 1; return undefined; }
-      return serve(Number(flags.port) || 4173);
+      return serve(Number(flags.port) || 4173, typeof flags.host === 'string' ? flags.host : '127.0.0.1');
     }
+    case 'fulltext':
+      return fulltextCommand(positional, flags, json);
     case undefined:
     case 'help':
     case '--help':
@@ -197,9 +273,7 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error) => {
   console.error(`錯誤：${error.message}`);
   process.exitCode = 1;
-}
+});

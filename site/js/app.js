@@ -6,6 +6,7 @@ import { renderPaper } from './views/paper.js';
 import { renderGraph } from './views/graph.js';
 import { renderAdvice } from './views/advice.js';
 import { renderGuide } from './views/guide.js';
+import { renderReader } from './views/reader.js';
 import { esc } from './util.js';
 
 const ROUTES = [
@@ -14,6 +15,7 @@ const ROUTES = [
   { pattern: /^graph$/, nav: 'graph', render: renderGraph },
   { pattern: /^advice(?:\/([^/]+))?$/, nav: 'advice', render: renderAdvice },
   { pattern: /^guide$/, nav: 'guide', render: renderGuide },
+  { pattern: /^read\/([^/]+)$/, nav: 'library', render: renderReader },
 ];
 
 const main = document.getElementById('main');
@@ -42,6 +44,18 @@ const ctx = {
   get papers() { return ctx.paperMap; },
   getPaper: (id) => fetchJson(`data/papers/${encodeURIComponent(id)}.json`),
   getAdvice: () => fetchJson('data/advice.json'),
+  /**
+   * Papers with an imported full text, or null when this is not the local preview server.
+   * Only `node scripts/atlas.mjs serve` answers /local/; the deployed site returns 404.
+   */
+  localFulltexts() {
+    if (!cache.has('local')) {
+      cache.set('local', fetch('local/fulltext/index.json', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null));
+    }
+    return cache.get('local');
+  },
   category: (id) => index.categories.find((c) => c.id === id) || { id, name: id, color: '#5b6678' },
   relationLabel: (id) => index.relation_types.find((r) => r.id === id)?.label || id,
   /** Update the query part of the hash without re-rendering the page. */

@@ -14,6 +14,8 @@ import * as lib from '../scripts/lib/library.mjs';
 import { build } from '../scripts/lib/build.mjs';
 import { validateLibrary } from '../scripts/lib/validate.mjs';
 import { ROOT, loadConfig, loadPapers, readPrompt } from '../scripts/lib/store.mjs';
+import * as fulltext from '../scripts/lib/fulltext/index.mjs';
+import { translateWithEngine } from '../scripts/lib/fulltext/engines.mjs';
 
 const SERVER = { name: 'paper-atlas', version: '1.0.0' };
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -29,7 +31,7 @@ const obj = (properties, required = []) => ({ type: 'object', properties, requir
 
 const readSkill = (name) => {
   const file = path.join(ROOT, '.claude', 'skills', name, 'SKILL.md');
-  if (!fs.existsSync(file)) throw new Error(`沒有名為「${name}」的 skill。可用：paper-atlas、find-papers、research-advice`);
+  if (!fs.existsSync(file)) throw new Error(`沒有名為「${name}」的 skill。可用：paper-atlas、find-papers、research-advice、fulltext-translate`);
   return fs.readFileSync(file, 'utf8');
 };
 
@@ -41,13 +43,13 @@ const TOOLS = {
     run: () => readSkill('paper-atlas'),
   },
   atlas_get_skill: {
-    description: '取得某個工作流程的完整步驟。find-papers：依主題找論文並加入文獻庫；research-advice：依研究題目給建議；paper-atlas：系統總覽。',
-    inputSchema: obj({ name: str('skill 名稱', { enum: ['paper-atlas', 'find-papers', 'research-advice'] }) }, ['name']),
+    description: '取得某個工作流程的完整步驟。find-papers：依主題找論文並加入文獻庫；research-advice：依研究題目給建議；paper-atlas：系統總覽；fulltext-translate：匯入全文並翻譯成對照閱讀（只在本機）。',
+    inputSchema: obj({ name: str('skill 名稱', { enum: ['paper-atlas', 'find-papers', 'research-advice', 'fulltext-translate'] }) }, ['name']),
     run: ({ name }) => readSkill(name),
   },
   atlas_get_prompt: {
-    description: '取得 prompt 全文。paper-intro：paper 介紹的固定格式與每個欄位的寫法，寫介紹前必讀；research-advice：研究建議的規則與報告骨架。',
-    inputSchema: obj({ name: str('prompt 名稱', { enum: ['paper-intro', 'research-advice'] }) }, ['name']),
+    description: '取得 prompt 全文。paper-intro：paper 介紹的固定格式與每個欄位的寫法，寫介紹前必讀；research-advice：研究建議的規則與報告骨架；fulltext-translate：翻譯全文的規則（佔位符、用詞、輸出格式）。',
+    inputSchema: obj({ name: str('prompt 名稱', { enum: ['paper-intro', 'research-advice', 'fulltext-translate'] }) }, ['name']),
     run: ({ name }) => readPrompt(name),
   },
   atlas_get_config: {
@@ -159,6 +161,39 @@ const TOOLS = {
     inputSchema: obj({ mode: str('要改成的設定；不填則只查詢', { enum: ['local', 'commit', 'push'] }) }),
     run: ({ mode }) => (mode ? lib.setSyncMode(mode) : lib.syncInfo()),
   },
+  atlas_fulltext_import: {
+    description: '匯入一篇庫內 paper 的全文（arXiv HTML 版），存在本機不進 git 的 fulltext/。連不到 arXiv 時，請使用者存下 HTML 頁面，再用 html 參數傳入檔案路徑。流程見 atlas_get_skill("fulltext-translate")。',
+    inputSchema: obj({
+      id: str('paper id'), html: str('存下的 HTML 檔案路徑（選填）'), url: str('原文網址（選填，用來載入圖片）'), license: str('授權網址（選填，自動偵測不到時使用）'),
+    }, ['id']),
+    run: ({ id, html, url, license }) => fulltext.importFulltext(id, { html, url, license }),
+  },
+  atlas_fulltext_status: {
+    description: '全文與翻譯的狀態：授權、是否允許 agent 翻譯、進度、待翻字元數。不給 id 則列出全部。',
+    inputSchema: obj({ id: str('paper id（選填）') }),
+    run: ({ id }) => fulltext.fulltextStatus(id),
+  },
+  atlas_fulltext_pending: {
+    description: '取出待翻譯的段落給 agent 翻譯（只限開放授權的論文；其他論文會被拒絕，改用 atlas_fulltext_translate）。翻譯規則見 atlas_get_prompt("fulltext-translate")。',
+    inputSchema: obj({ id: str('paper id'), limit: int('一次取幾段，預設 20') }, ['id']),
+    run: ({ id, limit }) => fulltext.pendingUnits(id, { limit: limit || 20 }),
+  },
+  atlas_fulltext_apply: {
+    description: '寫入 agent 的譯文。items 是 [{ key, text }]；佔位符 ⟦n⟧ 與原文不一致、空白或找不到 key 的會被退回（rejected），其餘照常存檔。',
+    inputSchema: obj({
+      id: str('paper id'),
+      items: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, text: { type: 'string' } }, required: ['key', 'text'] }, description: '譯文' },
+    }, ['id', 'items']),
+    run: ({ id, items }) => fulltext.applyAgentTranslations(id, items),
+  },
+  atlas_fulltext_translate: {
+    description: '用使用者設定的翻譯工具（DeepL 或 OpenAI 相容端點，例如 Ollama）翻譯待翻段落，任何授權皆可。會使用使用者的額度：先用 dry_run 取得字元數，告訴使用者後再執行。',
+    inputSchema: obj({
+      id: str('paper id'), engine: str('翻譯工具，預設依 config/local.json', { enum: ['deepl', 'openai'] }),
+      limit: int('最多翻幾段'), dry_run: { type: 'boolean', description: '只計算需要翻譯的字元數，不實際翻譯' },
+    }, ['id']),
+    run: ({ id, engine, limit, dry_run }) => translateWithEngine(id, { engine, limit, dryRun: Boolean(dry_run) }),
+  },
   atlas_validate: {
     description: '檢查整個文獻庫：每篇的格式、重複收錄、關聯指向不存在的 paper。',
     inputSchema: obj({}),
@@ -192,7 +227,7 @@ const PROMPTS = {
   },
 };
 
-function handle(method, params = {}) {
+async function handle(method, params = {}) {
   switch (method) {
     case 'initialize':
       return {
@@ -209,7 +244,7 @@ function handle(method, params = {}) {
       const tool = TOOLS[params.name];
       if (!tool) throw Object.assign(new Error(`沒有名為 ${params.name} 的工具`), { code: -32602 });
       try {
-        const result = tool.run(params.arguments || {});
+        const result = await tool.run(params.arguments || {});
         const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
         return { content: [{ type: 'text', text }], isError: result && result.ok === false };
       } catch (error) {
@@ -230,7 +265,7 @@ function handle(method, params = {}) {
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`);
 
-readline.createInterface({ input: process.stdin }).on('line', (line) => {
+readline.createInterface({ input: process.stdin }).on('line', async (line) => {
   if (!line.trim()) return;
   let message;
   try {
@@ -242,7 +277,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   // Notifications (no id) never get a response.
   if (message.id === undefined || message.id === null) return;
   try {
-    send({ jsonrpc: '2.0', id: message.id, result: handle(message.method, message.params) });
+    send({ jsonrpc: '2.0', id: message.id, result: await handle(message.method, message.params) });
   } catch (error) {
     send({ jsonrpc: '2.0', id: message.id, error: { code: error.code || -32603, message: error.message } });
   }

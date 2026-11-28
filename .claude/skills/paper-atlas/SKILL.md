@@ -1,6 +1,6 @@
 ---
 name: paper-atlas
-description: 操作 Paper Atlas 文獻庫的總覽與入口。當使用者想查詢、瀏覽、修改或維護這個專案裡的 paper、知識圖譜、分類或網站，或你第一次在這個專案工作時使用。找新論文請用 find-papers；依研究題目給建議請用 research-advice。
+description: 操作 Paper Atlas 文獻庫的總覽與入口。當使用者想查詢、瀏覽、修改或維護這個專案裡的 paper、知識圖譜、分類或網站，或你第一次在這個專案工作時使用。找新論文請用 find-papers；依研究題目給建議請用 research-advice；翻譯全文做對照閱讀請用 fulltext-translate。
 ---
 
 # Paper Atlas
@@ -12,12 +12,13 @@ Paper Atlas 是一個以檔案為資料庫的論文文獻庫。每篇 paper 是 
 - **CLI**：`node scripts/atlas.mjs <command>`（不需要安裝任何套件）
 - **MCP 工具**：名稱以 `atlas_` 開頭（專案根目錄的 `.mcp.json` 已設定好 `paper-atlas` server）
 
-## 使用者會要求的三類事情
+## 使用者會要求的四類事情
 
 | 使用者說 | 你要做的 |
 |---|---|
 | 「幫我找 X 主題的論文」「加幾篇關於 Y 的 paper」「把這篇加進去：<連結>」 | 使用 **find-papers** skill |
 | 「我的研究題目是…請給建議」「庫裡有什麼對我的研究有幫助」 | 使用 **research-advice** skill |
+| 「幫我做 X 的對照閱讀」「翻譯這篇的全文」 | 使用 **fulltext-translate** skill（只在本機，結果不進 git） |
 | 查詢、修改、維護（「庫裡有哪些 RAG 的 paper」「把這篇改到另一個分類」「新增一個分類」） | 依照本檔下面的說明 |
 
 ## 查詢
@@ -33,6 +34,7 @@ Paper Atlas 是一個以檔案為資料庫的論文文獻庫。每篇 paper 是 
 | 被引用但尚未收錄的文獻 | `refs` | `atlas_missing_references` |
 | 過去的搜尋紀錄 | `history` | `atlas_search_history` |
 | 這台電腦改完資料後的收尾方式 | `sync-mode` | `atlas_sync_mode` |
+| 哪些 paper 匯入了全文、翻譯進度 | `fulltext status [<id>]` | `atlas_fulltext_status` |
 | 分類、關聯類型、來源與篩選規則 | 讀 `config/domain.json` | `atlas_get_config` |
 
 回答使用者關於庫內 paper 的問題時，以這些指令的輸出為準，不要憑印象。
@@ -65,6 +67,7 @@ Paper Atlas 是一個以檔案為資料庫的論文文獻庫。每篇 paper 是 
 | 換研究領域、搜尋來源、篩選規則 | `config/domain.json` → `domain`、`sources`、`selection` |
 | 介紹的寫作規則 | `prompts/paper-intro.md` |
 | 研究建議的規則 | `prompts/research-advice.md` |
+| 全文翻譯的規則、翻譯工具 | `prompts/fulltext-translate.md`；翻譯工具的設定在 `config/local.json` 的 `translation`（不進 git） |
 | 網站外觀與頁面 | `site/`（`styles.css`、`js/views/*.js`） |
 | 新增 CLI 指令或 MCP 工具 | 功能寫在 `scripts/lib/library.mjs`，再到 `scripts/atlas.mjs` 與 `mcp/server.mjs` 各加一個入口 |
 
@@ -87,6 +90,7 @@ Paper Atlas 是一個以檔案為資料庫的論文文獻庫。每篇 paper 是 
 - 更改設定本身（`sync-mode <模式>`）只在使用者要求時做。
 - push 被拒絕時不要重試、不要更改 remote：保留 commit，把錯誤原文告訴使用者，並提到可以改成 `local`。
 - `site/data/` 是 build 的產物，已列在 `.gitignore`，不要 commit。
+- `fulltext/`（全文與譯文）、`advice-private/`、`config/local.json` 只屬於這台電腦，不要 commit，也不要用 `git add -f` 加入。全文與譯文不屬於文獻庫的資料，匯入或翻譯之後不需要 build 或收尾。
 
 想先看結果可以執行 `node scripts/atlas.mjs serve`，在 http://localhost:4173 預覽。
 

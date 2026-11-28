@@ -149,4 +149,4 @@ node scripts/atlas.mjs sync-mode
 - 不可以跳過 `check`，也不可以手動在 `data/papers/` 建檔來繞過 `add`。
 - 不可以為了湊滿篇數而收錄不符合篩選規則的論文。找不到足夠的好論文時，少收並說明。
 - 不可以修改 `config/domain.json` 的分類與篩選規則來讓某篇論文過關。認為規則該調整時，向使用者提出。
-- 不可以下載或轉載論文全文到 repo 裡。文獻庫只存介紹與連結。
+- 不可以把論文全文放進文獻庫的資料或任何會進 git 的地方。文獻庫只存介紹與連結。使用者想讀全文對照翻譯時，改用 fulltext-translate skill，它會把全文存在不進 git 的 `fulltext/`。

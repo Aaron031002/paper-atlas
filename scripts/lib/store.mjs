@@ -9,6 +9,8 @@ export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const PATHS = {
   config: path.join(ROOT, 'config', 'domain.json'),
   localConfig: path.join(ROOT, 'config', 'local.json'),
+  // Full texts and translations: this machine only, git-ignored, never built into the site.
+  fulltext: process.env.ATLAS_FULLTEXT_DIR || path.join(ROOT, 'fulltext'),
   papers: path.join(ROOT, 'data', 'papers'),
   advice: path.join(ROOT, 'data', 'advice'),
   advicePrivate: path.join(ROOT, 'advice-private'),

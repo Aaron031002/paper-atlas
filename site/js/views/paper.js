@@ -12,7 +12,8 @@ export async function renderPaper(main, ctx, { params }) {
     main.innerHTML = `<div class="notice"><h1>文獻庫裡沒有這篇 paper</h1><p>id「${esc(id)}」不存在，可能已被移除或改名。</p><p><a href="#/">回到文獻庫</a></p></div>`;
     return;
   }
-  const paper = await ctx.getPaper(id);
+  const [paper, local] = await Promise.all([ctx.getPaper(id), ctx.localFulltexts()]);
+  const hasFulltext = Boolean(local?.some((f) => f.id === id));
   const cat = ctx.category(paper.category);
   const papers = ctx.papers;
 
@@ -62,6 +63,7 @@ export async function renderPaper(main, ctx, { params }) {
         <div class="paper-actions">
           ${Object.entries(paper.links).filter(([, url]) => url).map(([k, url]) =>
             `<a class="button" href="${esc(url)}" target="_blank" rel="noopener">${esc(LINK_LABELS[k] || k)}</a>`).join('')}
+          ${hasFulltext ? `<a class="button button-read" href="#/read/${esc(paper.id)}">對照閱讀</a>` : ''}
           <a class="button button-quiet" href="#/graph?focus=${esc(paper.id)}">在知識圖譜中查看</a>
         </div>
         <ul class="tags">${paper.tags.map((t) => `<li><a href="#/?tag=${esc(t)}">${esc(t)}</a></li>`).join('')}</ul>

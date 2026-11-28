@@ -9,6 +9,7 @@
 | 找某個主題的論文、新增 paper | [`.claude/skills/find-papers/SKILL.md`](.claude/skills/find-papers/SKILL.md)，寫介紹時依 [`prompts/paper-intro.md`](prompts/paper-intro.md) |
 | 依研究題目與進度給建議 | [`.claude/skills/research-advice/SKILL.md`](.claude/skills/research-advice/SKILL.md) 與 [`prompts/research-advice.md`](prompts/research-advice.md) |
 | 查詢、修改、維護 | [`.claude/skills/paper-atlas/SKILL.md`](.claude/skills/paper-atlas/SKILL.md) |
+| 翻譯全文、做中英對照閱讀（只在本機） | [`.claude/skills/fulltext-translate/SKILL.md`](.claude/skills/fulltext-translate/SKILL.md)，翻譯時依 [`prompts/fulltext-translate.md`](prompts/fulltext-translate.md) |
 
 操作介面（功能相同，擇一）：
 
@@ -23,5 +24,6 @@
 4. 研究建議只在使用者本人於對話中要求時執行；報告預設不公開。
 5. 改完資料後：`node scripts/atlas.mjs build` 通過，再執行 `node scripts/atlas.mjs sync-mode`，照它列出的步驟收尾。這台電腦可能設定為只在本機（`local`，不動 git）、只 commit（`commit`），或 commit 後 push（`push`）。不要假設一定要 push；push 被拒絕時不要重試，告訴使用者。
 6. `config/domain.json` 的分類與規則要先取得使用者同意才改。
+7. 全文與譯文（`fulltext/`）只存在這台電腦：不 commit、不 push、不放進 `site/`。只有開放授權的論文可以由 agent 翻譯，其他論文用使用者設定的翻譯工具（`fulltext translate`）。
 
 不需要安裝任何套件（Node.js 18 以上即可）。`site/data/` 是 build 產物，不要 commit。

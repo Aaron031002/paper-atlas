@@ -11,6 +11,6 @@
     "build": "node scripts/atlas.mjs build",
     "serve": "node scripts/atlas.mjs serve",
     "mcp": "node mcp/server.mjs",
-    "test": "node scripts/atlas.mjs validate && node mcp/selftest.mjs"
+    "test": "node --test && node scripts/atlas.mjs validate && node mcp/selftest.mjs"
   }
 }
