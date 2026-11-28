@@ -36,6 +36,7 @@ async function fetchText(url, fetchImpl) {
 export async function importFulltext(paperId, { html, url, license, fetchImpl = globalThis.fetch } = {}) {
   const paper = getPaper(paperId);
   const arxiv = paper.ids?.arxiv || null;
+  if (url && !/^https?:\/\//i.test(url)) throw new Error(`--url 必須是 http 或 https 網址：${url}`);
   let text;
   let pageUrl;
   let kind;
@@ -72,9 +73,25 @@ export async function importFulltext(paperId, { html, url, license, fetchImpl = 
   }
   if (!text.includes('ltx_document')) throw new Error('這不是 arXiv / LaTeXML 產生的 HTML 頁面，目前只支援這種格式。');
 
-  let licenseUrl = license || detectLicense(text);
+  // The license comes from arXiv itself. --license only fills in a license the
+  // pages do not show (ar5iv pages, offline); it can never replace one.
+  let licenseUrl = detectLicense(text);
+  let licenseSource = licenseUrl ? 'page' : null;
   if (!licenseUrl && arxiv) {
     try { licenseUrl = detectLicense((await fetchText(`https://arxiv.org/abs/${arxiv}`, fetchImpl)).text); } catch { /* offline: stays unknown */ }
+    if (licenseUrl) licenseSource = 'abs-page';
+  }
+  if (license) {
+    if (licenseUrl) {
+      const found = classifyLicense(licenseUrl);
+      const given = classifyLicense(license);
+      if (found.label !== given.label || found.class !== given.class) {
+        throw new Error(`arXiv 上標示的授權是「${found.label}」，與 --license 指定的「${given.label}」不同。授權以 arXiv 的標示為準，請拿掉 --license 再匯入。`);
+      }
+    } else {
+      licenseUrl = license;
+      licenseSource = 'user';
+    }
   }
 
   const { title, blocks } = extractBlocks(parseHtml(text), { pageUrl });
@@ -87,7 +104,7 @@ export async function importFulltext(paperId, { html, url, license, fetchImpl = 
     paper_id: paperId,
     title: title || paper.title,
     source: { kind, url: pageUrl, fetched_at: new Date().toISOString() },
-    license: classifyLicense(licenseUrl),
+    license: { ...classifyLicense(licenseUrl), source: licenseSource },
     blocks,
   };
   saveSource(paperId, source);

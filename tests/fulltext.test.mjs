@@ -48,6 +48,44 @@ test('license detection reads the page header, not the paper body', () => {
   assert.equal(d(`<header>no license here</header><article><a href="${CC_BY}">data license</a></article>`), null);
 });
 
+test('only real Creative Commons and arXiv addresses count', () => {
+  const c = license.classifyLicense;
+  assert.equal(c('https://evil.example/creativecommons.org/licenses/by/4.0/').class, 'restricted');
+  assert.equal(c('https://creativecommons.org.evil.example/licenses/by/4.0/').class, 'restricted');
+  assert.equal(c('not a url').class, 'restricted');
+  assert.equal(c('https://www.creativecommons.org/licenses/by-sa/4.0/').label, 'CC BY-SA 4.0');
+  assert.equal(c('https://evil.example/arxiv.org/licenses/nonexclusive-distrib/1.0/').label, '其他授權');
+});
+
+test('license written as text keeps its exact variant', () => {
+  const d = license.detectLicense;
+  const page = (line) => `<div>License: ${line}</div><article class="ltx_document">x</article>`;
+  assert.equal(d(page('CC BY-NC-SA 4.0')), 'https://creativecommons.org/licenses/by-nc-sa/4.0/');
+  assert.equal(d(page('CC BY-NC-ND 3.0')), 'https://creativecommons.org/licenses/by-nc-nd/3.0/');
+  assert.equal(d(page('CC BY 4.0')), 'https://creativecommons.org/licenses/by/4.0/');
+  assert.equal(d(page('CC Zero')), 'https://creativecommons.org/publicdomain/zero/1.0/');
+});
+
+test('a license link inside the paper body cannot override the header', () => {
+  const html = `<div>License: arXiv.org perpetual non-exclusive license</div><article class="ltx_document"><a href="${CC_BY}">view license</a><div class="abs-license"><a href="${CC_BY}">x</a></div></article>`;
+  assert.equal(license.detectLicense(html), NONEXCLUSIVE);
+});
+
+test('--license fills in a missing license but cannot replace a detected one', async () => {
+  const withHeader = path.join(scratchDir('atlas-lic-'), 'page.html');
+  fs.writeFileSync(withHeader, fs.readFileSync(MINI, 'utf8').replace('<article', '<div>License: arXiv.org perpetual non-exclusive license</div><article'));
+  await assert.rejects(
+    () => ft.importFulltext('karpukhin2020-dpr', { html: withHeader, license: CC_BY, fetchImpl: noNetwork }),
+    /arXiv 預設授權/,
+  );
+  assert.equal(fs.existsSync(path.join(process.env.ATLAS_FULLTEXT_DIR, 'karpukhin2020-dpr')), false);
+  const same = await ft.importFulltext('karpukhin2020-dpr', { html: withHeader, license: NONEXCLUSIVE, fetchImpl: noNetwork });
+  assert.equal(same.license.source, 'page');
+  const filled = await ft.importFulltext('lewis2020-rag', { html: MINI, license: CC_BY, fetchImpl: noNetwork });
+  assert.equal(filled.license.class, 'open');
+  assert.equal(filled.license.source, 'user');
+});
+
 test('import from a saved HTML file', async () => {
   const result = await ft.importFulltext(OPEN_ID, { html: MINI, license: CC_BY, fetchImpl: noNetwork });
   assert.equal(result.ok, true);

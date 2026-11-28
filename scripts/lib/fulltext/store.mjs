@@ -8,9 +8,11 @@ import { PATHS, readJson, writeJson } from '../store.mjs';
 import { PLACEHOLDER_RE } from './extract.mjs';
 
 const dirOf = (id) => {
-  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id)) throw new Error(`不合法的 paper id：「${id}」`);
+  if (!ID_PATTERN.test(id)) throw new Error(`不合法的 paper id：「${id}」`);
   return path.join(PATHS.fulltext, id);
 };
+
+const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 export function hasSource(id) {
   return fs.existsSync(path.join(dirOf(id), 'source.json'));
@@ -36,7 +38,10 @@ export function saveTranslations(id, data) {
 
 export function listFulltexts() {
   if (!fs.existsSync(PATHS.fulltext)) return [];
-  return fs.readdirSync(PATHS.fulltext).filter((name) => fs.existsSync(path.join(PATHS.fulltext, name, 'source.json'))).sort();
+  // Folders whose names are not paper ids (copied in by hand, say) are ignored.
+  return fs.readdirSync(PATHS.fulltext)
+    .filter((name) => ID_PATTERN.test(name) && fs.existsSync(path.join(PATHS.fulltext, name, 'source.json')))
+    .sort();
 }
 
 // ---------- translation units ----------

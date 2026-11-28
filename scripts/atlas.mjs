@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 // Paper Atlas command line. No dependencies: `node scripts/atlas.mjs <command>`.
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import * as lib from './lib/library.mjs';
 import { build } from './lib/build.mjs';
 import { validateLibrary } from './lib/validate.mjs';
 import { PATHS, loadConfig, loadPapers, readPrompt } from './lib/store.mjs';
-import * as fulltext from './lib/fulltext/index.mjs';
-import { translateWithEngine } from './lib/fulltext/engines.mjs';
+import { createServer, isLoopback } from './lib/serve.mjs';
 
 const HELP = `Paper Atlas CLI
 
@@ -87,38 +85,16 @@ function printCards(cards) {
 }
 
 function serve(port, host = '127.0.0.1') {
-  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml' };
-  const sendJson = (res, status, value) => {
-    res.writeHead(status, { 'Content-Type': types['.json'], 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(value));
-  };
-  http
-    .createServer((req, res) => {
-      const urlPath = decodeURIComponent(new URL(req.url, 'http://x').pathname);
-      // Full texts and translations exist only here, on this machine. The deployed
-      // site is static and has no /local/ path, so the reading page is not available there.
-      if (urlPath === '/local/fulltext/index.json') {
-        return sendJson(res, 200, fulltext.fulltextStatus().map((s) => ({ id: s.paper_id, progress: s.progress, license: s.license.label })));
-      }
-      const read = /^\/local\/fulltext\/([a-z0-9-]+)\.json$/.exec(urlPath);
-      if (read) {
-        if (!fulltext.hasFulltext(read[1])) return sendJson(res, 404, { error: 'not imported' });
-        try { return sendJson(res, 200, fulltext.readerData(read[1])); } catch (error) { return sendJson(res, 500, { error: error.message }); }
-      }
-      let file = path.normalize(path.join(PATHS.site, urlPath));
-      if (!file.startsWith(PATHS.site)) { res.writeHead(403); return res.end(); }
-      if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, 'index.html');
-      if (!fs.existsSync(file)) { res.writeHead(404); return res.end('Not found'); }
-      res.writeHead(200, { 'Content-Type': types[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-store' });
-      return fs.createReadStream(file).pipe(res);
-    })
-    .listen(port, host, () => {
-      console.log(`Paper Atlas 預覽：http://localhost:${port}`);
-      if (host !== '127.0.0.1' && host !== 'localhost') console.warn(`注意：綁定在 ${host}，同一個網路上的其他人也看得到對照閱讀頁（論文全文與譯文）。`);
-    });
+  createServer({ host }).listen(port, host, () => {
+    console.log(`Paper Atlas 預覽：http://localhost:${port}`);
+    if (!isLoopback(host)) console.warn(`注意：綁定在 ${host}，同一個網路上的其他人也看得到對照閱讀頁（論文全文與譯文）。`);
+  });
 }
 
 async function fulltextCommand([sub, id, file], flags, json) {
+  // Loaded on demand, so a problem in the full-text code cannot break the other commands.
+  const fulltext = await import('./lib/fulltext/index.mjs');
+  const { translateWithEngine } = await import('./lib/fulltext/engines.mjs');
   const show = (value) => out(value);
   switch (sub) {
     case 'import': {
@@ -131,7 +107,7 @@ async function fulltextCommand([sub, id, file], flags, json) {
       const rows = Array.isArray(status) ? status : [status];
       if (!rows.length) return show('還沒有匯入任何全文。用 fulltext import <id> 匯入。');
       for (const s of rows) {
-        show(`${s.paper_id}\n  授權：${s.license.label}（${s.agent_allowed ? '可由 agent 翻譯' : '只能用翻譯工具翻譯'}）\n  進度：${s.progress.done} / ${s.progress.total} 段，待翻約 ${s.pending_chars} 字元${s.engines.length ? `\n  譯者：${s.engines.join('、')}` : ''}`);
+        show(`${s.paper_id}\n  授權：${s.license.label}（${s.license.source === 'user' ? '使用者指定；' : ''}${s.agent_allowed ? '可由 agent 翻譯' : '只能用翻譯工具翻譯'}）\n  進度：${s.progress.done} / ${s.progress.total} 段，待翻約 ${s.pending_chars} 字元${s.engines.length ? `\n  譯者：${s.engines.join('、')}` : ''}`);
       }
       return undefined;
     }

@@ -16,6 +16,8 @@
 
   --font-ui: "Instrument Sans", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Noto Sans CJK TC", system-ui, sans-serif;
   --font-title: "Literata", "Noto Serif TC", "Songti TC", "Noto Serif CJK TC", Georgia, serif;
+  /* English-only text: a Latin fallback must come before any CJK font, whose “ ” ’ glyphs are full-width. */
+  --font-en: "Literata", Georgia, "Times New Roman", serif;
 
   --t-xs: 0.8125rem;
   --t-sm: 0.875rem;
@@ -347,6 +349,7 @@ th { background: var(--sheet); font-weight: 600; }
 .reader-head h1 { font-size: clamp(1.5rem, 3vw, 2rem); margin: 0.5rem 0 0.4rem; text-wrap: balance; }
 .title-zh { font-family: var(--font-title); font-size: var(--t-lg); color: var(--ink-2); margin: 0 0 1.1rem; }
 .reader-head .facts { margin-bottom: 0.9rem; }
+.fact-note { margin-left: 0.25rem; font-weight: 400; color: var(--ink-3); }
 .progress { display: flex; align-items: center; gap: 0.75rem; font-size: var(--t-sm); color: var(--ink-2); }
 .progress .bar { flex: 0 0 11rem; height: 6px; background: var(--line); border-radius: 999px; overflow: hidden; }
 .progress .bar span { display: block; height: 100%; background: var(--cat); }
@@ -384,6 +387,7 @@ th { background: var(--sheet); font-weight: 600; }
 .row > .en { padding-right: 1.25rem; }
 .row > .zh { padding-left: 1.25rem; border-left: 1px solid var(--line); }
 .row .en, .row .zh { font-family: var(--font-title); font-size: 1.0625rem; }
+.row .en, .row .en h2, .reader-head h1[lang="en"] { font-family: var(--font-en); }
 .row .en { line-height: 1.72; }
 .row .zh { line-height: 1.95; letter-spacing: 0.02em; }
 .row p { margin: 0; }

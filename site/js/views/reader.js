@@ -37,6 +37,8 @@ const zhLabel = (label) => {
 const missing = '<p class="missing">尚未翻譯</p>';
 // In "Chinese only" mode, a row without a translation shows the original instead of an empty gap.
 const missingClass = (b) => ((b.text && b.type !== 'code' && !b.zh?.text) || (b.caption && !b.zh?.caption) ? ' is-missing' : '');
+// Links come from third-party pages; only plain web addresses become links.
+const safeHref = (url) => typeof url === 'string' && /^https?:\/\//i.test(url);
 const cell = (lang, html) => `<div class="${lang}" lang="${lang === 'en' ? 'en' : 'zh-Hant'}">${html}</div>`;
 
 function rowsHtml(data, sourceUrl) {
@@ -88,7 +90,7 @@ function rowsHtml(data, sourceUrl) {
         if (b.type === 'figure') {
           body = b.images?.length
             ? `<div class="imgs">${b.images.map((src) => `<img src="${esc(src)}" alt="${esc(b.label || 'figure')}" loading="lazy">`).join('')}</div>`
-            : `<p class="no-image">這張圖是向量圖，這裡無法顯示。<a href="${esc(sourceUrl)}${b.anchor ? `#${esc(b.anchor)}` : ''}" target="_blank" rel="noopener">在原文查看</a></p>`;
+            : `<p class="no-image">這張圖是向量圖，這裡無法顯示。${safeHref(sourceUrl) ? `<a href="${esc(sourceUrl)}${b.anchor ? `#${esc(b.anchor)}` : ''}" target="_blank" rel="noopener">在原文查看</a>` : ''}</p>`;
         } else if (b.type === 'table') {
           body = b.html && safeTable(b.html)
             ? `<div class="table-scroll">${b.html}</div>`
@@ -165,8 +167,8 @@ export async function renderReader(main, ctx, { params }) {
         <h1 lang="en">${rich(titleBlock?.text || data.title, titleBlock?.inline)}</h1>
         ${titleBlock?.zh?.text ? `<p class="title-zh" lang="zh-Hant">${rich(titleBlock.zh.text, titleBlock.inline)}</p>` : ''}
         <dl class="facts">
-          <div><dt>原文</dt><dd><a href="${esc(data.source.url)}" target="_blank" rel="noopener">${data.source.kind === 'ar5iv' ? 'ar5iv' : 'arXiv HTML'}</a></dd></div>
-          <div><dt>授權</dt><dd>${data.license.url ? `<a href="${esc(data.license.url)}" target="_blank" rel="noopener">${esc(data.license.label)}</a>` : esc(data.license.label)}</dd></div>
+          <div><dt>原文</dt><dd>${safeHref(data.source.url) ? `<a href="${esc(data.source.url)}" target="_blank" rel="noopener">${data.source.kind === 'ar5iv' ? 'ar5iv' : 'arXiv HTML'}</a>` : '本機檔案'}</dd></div>
+          <div><dt>授權</dt><dd>${safeHref(data.license.url) ? `<a href="${esc(data.license.url)}" target="_blank" rel="noopener">${esc(data.license.label)}</a>` : esc(data.license.label)}${data.license.source === 'user' ? '<span class="fact-note">（使用者指定）</span>' : ''}</dd></div>
           <div><dt>譯者</dt><dd>${esc(engines)}</dd></div>
           <div><dt>匯入</dt><dd>${esc(localDate(data.source.fetched_at))}</dd></div>
         </dl>

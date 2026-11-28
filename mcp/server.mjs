@@ -14,8 +14,9 @@ import * as lib from '../scripts/lib/library.mjs';
 import { build } from '../scripts/lib/build.mjs';
 import { validateLibrary } from '../scripts/lib/validate.mjs';
 import { ROOT, loadConfig, loadPapers, readPrompt } from '../scripts/lib/store.mjs';
-import * as fulltext from '../scripts/lib/fulltext/index.mjs';
-import { translateWithEngine } from '../scripts/lib/fulltext/engines.mjs';
+// The full-text modules are loaded on first use, so a problem there cannot break the other tools.
+const fulltextLib = () => import('../scripts/lib/fulltext/index.mjs');
+const enginesLib = () => import('../scripts/lib/fulltext/engines.mjs');
 
 const SERVER = { name: 'paper-atlas', version: '1.0.0' };
 const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -166,17 +167,17 @@ const TOOLS = {
     inputSchema: obj({
       id: str('paper id'), html: str('存下的 HTML 檔案路徑（選填）'), url: str('原文網址（選填，用來載入圖片）'), license: str('授權網址（選填，自動偵測不到時使用）'),
     }, ['id']),
-    run: ({ id, html, url, license }) => fulltext.importFulltext(id, { html, url, license }),
+    run: async ({ id, html, url, license }) => (await fulltextLib()).importFulltext(id, { html, url, license }),
   },
   atlas_fulltext_status: {
     description: '全文與翻譯的狀態：授權、是否允許 agent 翻譯、進度、待翻字元數。不給 id 則列出全部。',
     inputSchema: obj({ id: str('paper id（選填）') }),
-    run: ({ id }) => fulltext.fulltextStatus(id),
+    run: async ({ id }) => (await fulltextLib()).fulltextStatus(id),
   },
   atlas_fulltext_pending: {
     description: '取出待翻譯的段落給 agent 翻譯（只限開放授權的論文；其他論文會被拒絕，改用 atlas_fulltext_translate）。翻譯規則見 atlas_get_prompt("fulltext-translate")。',
     inputSchema: obj({ id: str('paper id'), limit: int('一次取幾段，預設 20') }, ['id']),
-    run: ({ id, limit }) => fulltext.pendingUnits(id, { limit: limit || 20 }),
+    run: async ({ id, limit }) => (await fulltextLib()).pendingUnits(id, { limit: limit || 20 }),
   },
   atlas_fulltext_apply: {
     description: '寫入 agent 的譯文。items 是 [{ key, text }]；佔位符 ⟦n⟧ 與原文不一致、空白或找不到 key 的會被退回（rejected），其餘照常存檔。',
@@ -184,7 +185,7 @@ const TOOLS = {
       id: str('paper id'),
       items: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, text: { type: 'string' } }, required: ['key', 'text'] }, description: '譯文' },
     }, ['id', 'items']),
-    run: ({ id, items }) => fulltext.applyAgentTranslations(id, items),
+    run: async ({ id, items }) => (await fulltextLib()).applyAgentTranslations(id, items),
   },
   atlas_fulltext_translate: {
     description: '用使用者設定的翻譯工具（DeepL 或 OpenAI 相容端點，例如 Ollama）翻譯待翻段落，任何授權皆可。會使用使用者的額度：先用 dry_run 取得字元數，告訴使用者後再執行。',
@@ -192,7 +193,7 @@ const TOOLS = {
       id: str('paper id'), engine: str('翻譯工具，預設依 config/local.json', { enum: ['deepl', 'openai'] }),
       limit: int('最多翻幾段'), dry_run: { type: 'boolean', description: '只計算需要翻譯的字元數，不實際翻譯' },
     }, ['id']),
-    run: ({ id, engine, limit, dry_run }) => translateWithEngine(id, { engine, limit, dryRun: Boolean(dry_run) }),
+    run: async ({ id, engine, limit, dry_run }) => (await enginesLib()).translateWithEngine(id, { engine, limit, dryRun: Boolean(dry_run) }),
   },
   atlas_validate: {
     description: '檢查整個文獻庫：每篇的格式、重複收錄、關聯指向不存在的 paper。',
