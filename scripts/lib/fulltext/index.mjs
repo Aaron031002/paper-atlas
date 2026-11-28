@@ -1,0 +1,235 @@
+// Full-text operations used by the CLI and the MCP server: import a paper's
+// full text, hand untranslated paragraphs to the agent, accept its
+// translations, report progress, and assemble what the reading page shows.
+import fs from 'node:fs';
+import path from 'node:path';
+import { ROOT, PATHS, readJson } from '../store.mjs';
+import { getPaper } from '../library.mjs';
+import { parseHtml } from '../html.mjs';
+import { extractBlocks } from './extract.mjs';
+import { classifyLicense, detectLicense } from './license.mjs';
+import {
+  hasSource, loadSource, saveSource, loadTranslations, saveTranslations, listFulltexts,
+  unitsOf, progressOf, placeholdersOf,
+} from './store.mjs';
+
+export { listFulltexts };
+
+const USER_AGENT = 'paper-atlas/1.0 (personal reading; https://github.com/Aaron031002/paper-atlas)';
+
+/** Translation settings for this machine, from config/local.json. */
+export function translationSettings() {
+  const local = readJson(PATHS.localConfig, {});
+  return { engine: 'deepl', deepl: {}, openai: {}, ...(local.translation || {}) };
+}
+
+async function fetchText(url, fetchImpl) {
+  const res = await fetchImpl(url, { redirect: 'follow', headers: { 'User-Agent': USER_AGENT } });
+  if (!res.ok) throw new Error(`${url} 回應 ${res.status}`);
+  return { text: await res.text(), url: res.url || url };
+}
+
+/**
+ * Import a library paper's full text from arXiv's HTML version (or a saved HTML file).
+ * Translations already made for unchanged paragraphs are kept.
+ */
+export async function importFulltext(paperId, { html, url, license, fetchImpl = globalThis.fetch } = {}) {
+  const paper = getPaper(paperId);
+  const arxiv = paper.ids?.arxiv || null;
+  let text;
+  let pageUrl;
+  let kind;
+  const tried = [];
+
+  if (html) {
+    if (!fs.existsSync(html)) throw new Error(`找不到檔案：${html}`);
+    text = fs.readFileSync(html, 'utf8');
+    pageUrl = url || (arxiv ? `https://arxiv.org/html/${arxiv}` : null);
+    if (!pageUrl) throw new Error(`「${paperId}」沒有 arXiv ID，請用 --url 指定原文網址（用來載入圖片）。`);
+    kind = 'file';
+  } else {
+    if (!arxiv && !url) {
+      throw new Error(`「${paperId}」沒有 arXiv ID，無法自動取得全文。請在瀏覽器把論文的 HTML 頁面存下來（「網頁，僅限 HTML」），再用 --html <檔案> 匯入。`);
+    }
+    const candidates = url ? [url] : [`https://arxiv.org/html/${arxiv}`, `https://ar5iv.labs.arxiv.org/html/${arxiv}`];
+    for (const candidate of candidates) {
+      try {
+        const got = await fetchText(candidate, fetchImpl);
+        tried.push(`${candidate}（取得，但不是 LaTeXML HTML）`);
+        if (got.text.includes('ltx_document')) {
+          text = got.text;
+          pageUrl = got.url;
+          kind = candidate.includes('ar5iv') ? 'ar5iv' : 'arxiv-html';
+          break;
+        }
+      } catch (error) {
+        tried.push(`${candidate}（${error.cause?.code || error.message}）`);
+      }
+    }
+    if (!text) {
+      throw new Error(`取不到「${paperId}」的 HTML 全文。試過：${tried.join('；')}。可能是這台電腦連不到 arXiv，或這篇沒有 HTML 版。可以在瀏覽器把頁面存成 HTML（「網頁，僅限 HTML」），再用 --html <檔案> 匯入。`);
+    }
+  }
+  if (!text.includes('ltx_document')) throw new Error('這不是 arXiv / LaTeXML 產生的 HTML 頁面，目前只支援這種格式。');
+
+  let licenseUrl = license || detectLicense(text);
+  if (!licenseUrl && arxiv) {
+    try { licenseUrl = detectLicense((await fetchText(`https://arxiv.org/abs/${arxiv}`, fetchImpl)).text); } catch { /* offline: stays unknown */ }
+  }
+
+  const { title, blocks } = extractBlocks(parseHtml(text), { pageUrl });
+  if (blocks.filter((b) => b.type === 'paragraph').length < 3) {
+    throw new Error('解析後幾乎沒有內文。這個頁面可能不完整（例如只存到摘要頁），請確認存的是 arxiv.org/html/<id> 的全文頁。');
+  }
+
+  const source = {
+    format: 1,
+    paper_id: paperId,
+    title: title || paper.title,
+    source: { kind, url: pageUrl, fetched_at: new Date().toISOString() },
+    license: classifyLicense(licenseUrl),
+    blocks,
+  };
+  saveSource(paperId, source);
+  return { ok: true, ...statusOf(paperId), file: path.relative(ROOT, path.join(PATHS.fulltext, paperId)) };
+}
+
+function statusOf(id) {
+  const source = loadSource(id);
+  const translations = loadTranslations(id);
+  const units = unitsOf(source);
+  const pendingKeys = new Set(units.filter((u) => !u.auto && !translations.entries[u.key]).map((u) => u.key));
+  const pendingChars = units.filter((u) => pendingKeys.has(u.key)).reduce((sum, u, i, arr) => (arr.findIndex((v) => v.key === u.key) === i ? sum + u.text.length : sum), 0);
+  const engines = [...new Set(Object.values(translations.entries).map((e) => e.engine))];
+  return {
+    paper_id: id,
+    title: source.title,
+    license: source.license,
+    source: source.source,
+    blocks: source.blocks.length,
+    progress: progressOf(source, translations),
+    pending_chars: pendingChars,
+    engines,
+    agent_allowed: source.license.class === 'open',
+  };
+}
+
+/** Progress for one paper, or for every imported paper. */
+export function fulltextStatus(id) {
+  if (id) return statusOf(id);
+  return listFulltexts().map(statusOf);
+}
+
+/**
+ * Untranslated units for the agent, in reading order, each text once.
+ * Refuses papers whose license does not allow the agent to translate them.
+ */
+export function pendingUnits(id, { limit = 20, forAgent = true } = {}) {
+  const source = loadSource(id);
+  if (forAgent && source.license.class !== 'open') {
+    throw new Error(`「${id}」的授權是「${source.license.label}」，不能由 agent 翻譯。請改用使用者設定的翻譯工具：node scripts/atlas.mjs fulltext translate ${id}（DeepL 或本機模型）。`);
+  }
+  const translations = loadTranslations(id);
+  const seen = new Set();
+  const pending = [];
+  const all = unitsOf(source);
+  let firstPending = -1;
+  all.forEach((unit, i) => {
+    if (unit.auto || translations.entries[unit.key] || seen.has(unit.key)) return;
+    if (firstPending === -1) firstPending = i;
+    seen.add(unit.key);
+    pending.push({ key: unit.key, section: unit.section, text: unit.text });
+  });
+  // The translated paragraphs just before this batch, so a resumed translation keeps the same wording.
+  const previous = [];
+  for (let i = firstPending - 1; i >= 0 && previous.length < 4; i -= 1) {
+    const entry = !all[i].auto && translations.entries[all[i].key];
+    if (entry) previous.unshift({ text: all[i].text, zh: entry.text });
+  }
+  return {
+    paper_id: id,
+    title: source.title,
+    license: source.license,
+    progress: progressOf(source, translations),
+    remaining: pending.length,
+    previous,
+    units: pending.slice(0, limit),
+  };
+}
+
+/** Why a translation cannot be accepted for `sourceText`, or null if it can. */
+export function rejectReason(sourceText, translated) {
+  if (typeof translated !== 'string' || !translated.trim()) return '譯文是空的';
+  const want = placeholdersOf(sourceText);
+  const got = placeholdersOf(translated);
+  if (want.join(',') !== got.join(',')) {
+    return `佔位符不一致：原文有 ${want.map((n) => `⟦${n}⟧`).join('') || '（無）'}，譯文有 ${got.map((n) => `⟦${n}⟧`).join('') || '（無）'}`;
+  }
+  if (translated.trim() === sourceText.trim() && sourceText.length > 60) return '譯文和原文完全相同，看起來沒有翻譯';
+  return null;
+}
+
+/**
+ * Save translations. Each item is { key, text }. Items that fail the checks are
+ * returned in `rejected` and not saved; the rest are saved even if some fail.
+ */
+export function saveUnitTranslations(id, items, { engine, model } = {}) {
+  const source = loadSource(id);
+  const byKey = new Map(unitsOf(source).map((u) => [u.key, u]));
+  const translations = loadTranslations(id);
+  const rejected = [];
+  let saved = 0;
+  for (const item of items) {
+    const unit = byKey.get(item?.key);
+    if (!unit) { rejected.push({ key: item?.key, reason: '找不到這個 key（可能論文已重新匯入）' }); continue; }
+    const text = typeof item.text === 'string' ? item.text.replace(/\s*\n+\s*/g, ' ').trim() : item.text;
+    const reason = rejectReason(unit.text, text);
+    if (reason) { rejected.push({ key: item.key, reason }); continue; }
+    translations.entries[unit.key] = { text, engine, ...(model ? { model } : {}), at: new Date().toISOString() };
+    saved += 1;
+  }
+  if (saved) saveTranslations(id, translations);
+  return { saved, rejected, progress: progressOf(source, translations) };
+}
+
+/** Translations written by the agent. Only for open-license papers. */
+export function applyAgentTranslations(id, items) {
+  const source = loadSource(id);
+  if (source.license.class !== 'open') {
+    throw new Error(`「${id}」的授權是「${source.license.label}」，不接受 agent 的翻譯。請改用 node scripts/atlas.mjs fulltext translate ${id}。`);
+  }
+  if (!Array.isArray(items)) throw new Error('譯文必須是陣列：[{ "key": "...", "text": "..." }]');
+  return saveUnitTranslations(id, items, { engine: 'agent' });
+}
+
+/** Everything the reading page needs: blocks with their translations attached. */
+export function readerData(id) {
+  const source = loadSource(id);
+  const translations = loadTranslations(id);
+  const lookup = (text) => {
+    if (!text) return undefined;
+    const units = unitsOf({ blocks: [{ id: 'x', type: 'paragraph', text }] });
+    if (units[0].auto) return text;
+    return translations.entries[units[0].key]?.text;
+  };
+  const blocks = source.blocks.map((block) => {
+    const zh = {};
+    if (block.type !== 'code' && block.text) zh.text = lookup(block.text);
+    if (block.caption) zh.caption = lookup(block.caption);
+    return Object.values(zh).some((v) => v !== undefined) ? { ...block, zh } : block;
+  });
+  const engines = [...new Set(Object.values(translations.entries).map((e) => (e.model ? `${e.engine}（${e.model}）` : e.engine)))];
+  return {
+    paper_id: id,
+    title: source.title,
+    source: source.source,
+    license: source.license,
+    progress: progressOf(source, translations),
+    engines,
+    blocks,
+  };
+}
+
+export function hasFulltext(id) {
+  try { return hasSource(id); } catch { return false; }
+}

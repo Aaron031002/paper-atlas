@@ -2,14 +2,15 @@
 site/data/
 
 # Research-advice reports stay on this machine unless published on purpose.
-advice-private/
+/advice-private/
 
 # Full texts and translations of papers: for reading on this machine only.
 # Never commit them; validate fails if any file under fulltext/ is tracked.
-fulltext/
+# The leading slash matters: without it the rule would also hide scripts/lib/fulltext/ (the code).
+/fulltext/
 
 # This machine's own sync setting (node scripts/atlas.mjs sync-mode).
-config/local.json
+/config/local.json
 
 node_modules/
 .DS_Store
