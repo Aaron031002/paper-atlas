@@ -214,13 +214,13 @@ test('private data tracked by git is reported', async () => {
   const repo = scratchDir('atlas-git-');
   const git = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' });
   git('init', '-q');
-  assert.deepEqual(privateDataLeaks(repo), []);
+  assert.deepEqual(privateDataLeaks(repo, {}), []);
   fs.mkdirSync(path.join(repo, 'fulltext', 'x'), { recursive: true });
   fs.writeFileSync(path.join(repo, 'fulltext', 'x', 'zh.json'), '{}');
   git('add', '-f', 'fulltext');
-  assert.match(privateDataLeaks(repo)[0], /fulltext\/x\/zh\.json/);
+  assert.match(privateDataLeaks(repo, {})[0], /fulltext\/x\/zh\.json/);
   fs.mkdirSync(path.join(repo, 'site', 'local'), { recursive: true });
-  assert.equal(privateDataLeaks(repo).length, 2);
+  assert.equal(privateDataLeaks(repo, {}).length, 2);
 });
 
 test('a deploy build fails when private folders are in the checkout, even without .git', async () => {
