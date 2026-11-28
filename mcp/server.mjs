@@ -180,20 +180,22 @@ const TOOLS = {
     run: async ({ id, limit }) => (await fulltextLib()).pendingUnits(id, { limit: limit || 20 }),
   },
   atlas_fulltext_apply: {
-    description: '寫入 agent 的譯文。items 是 [{ key, text }]；佔位符 ⟦n⟧ 與原文不一致、空白或找不到 key 的會被退回（rejected），其餘照常存檔。',
+    description: '寫入 agent 的譯文。items 是 [{ key, text }]，要保留原文的段落傳 { key, keep: true }；佔位符 ⟦n⟧ 與原文不一致、空白或找不到 key 的會被退回（rejected），其餘照常存檔。glossary 是這篇論文的術語表（英文 → 中文），會在之後每一批 pending 中傳回。',
     inputSchema: obj({
       id: str('paper id'),
-      items: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, text: { type: 'string' } }, required: ['key', 'text'] }, description: '譯文' },
+      items: { type: 'array', items: { type: 'object', properties: { key: { type: 'string' }, text: { type: 'string' }, keep: { type: 'boolean' } }, required: ['key'] }, description: '譯文' },
+      glossary: { type: 'object', additionalProperties: { type: 'string' }, description: '術語表，例如 { "coreference resolution": "共指消解" }' },
     }, ['id', 'items']),
-    run: async ({ id, items }) => (await fulltextLib()).applyAgentTranslations(id, items),
+    run: async ({ id, items, glossary }) => (await fulltextLib()).applyAgentTranslations(id, glossary ? { items, glossary } : items),
   },
   atlas_fulltext_translate: {
     description: '用使用者設定的翻譯工具（DeepL 或 OpenAI 相容端點，例如 Ollama）翻譯待翻段落，任何授權皆可。會使用使用者的額度：先用 dry_run 取得字元數，告訴使用者後再執行。',
     inputSchema: obj({
       id: str('paper id'), engine: str('翻譯工具，預設依 config/local.json', { enum: ['deepl', 'openai'] }),
       limit: int('最多翻幾段'), dry_run: { type: 'boolean', description: '只計算需要翻譯的字元數，不實際翻譯' },
+      retry_rejected: { type: 'boolean', description: '重新送出之前被翻譯工具退回的段落（預設跳過，避免重複計費）' },
     }, ['id']),
-    run: async ({ id, engine, limit, dry_run }) => (await enginesLib()).translateWithEngine(id, { engine, limit, dryRun: Boolean(dry_run) }),
+    run: async ({ id, engine, limit, dry_run, retry_rejected }) => (await enginesLib()).translateWithEngine(id, { engine, limit, dryRun: Boolean(dry_run), retryRejected: Boolean(retry_rejected) }),
   },
   atlas_validate: {
     description: '檢查整個文獻庫：每篇的格式、重複收錄、關聯指向不存在的 paper。',

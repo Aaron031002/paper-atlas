@@ -45,9 +45,12 @@ const HELP = `Paper Atlas CLI
   fulltext status [<id>]            匯入了哪些、授權、翻譯進度、還要翻多少字元
   fulltext pending <id> [--limit 20]
                                     agent 用：取出待翻段落（只限開放授權的論文）
-  fulltext apply <id> <file.json>   agent 用：寫入譯文 [{"key","text"}]，檢查佔位符後存檔
-  fulltext translate <id> [--engine deepl|openai] [--limit n] [--dry-run]
+  fulltext apply <id> <file.json | ->
+                                    agent 用：寫入譯文 [{"key","text"}]（或 {"key","keep":true} 保留原文），
+                                    可改傳 {"items":[...],"glossary":{"英文":"中文"}} 一併記下術語表
+  fulltext translate <id> [--engine deepl|openai] [--limit n] [--dry-run] [--retry-rejected]
                                     用設定的翻譯工具翻譯（任何授權皆可；金鑰從環境變數讀取）
+                                    被翻譯工具退回過的段落預設不再送出，加 --retry-rejected 才重試
 
 維護
   sync-mode [local|commit|push]     不加參數：顯示這台電腦改完資料後的收尾方式與步驟
@@ -107,7 +110,7 @@ async function fulltextCommand([sub, id, file], flags, json) {
       const rows = Array.isArray(status) ? status : [status];
       if (!rows.length) return show('還沒有匯入任何全文。用 fulltext import <id> 匯入。');
       for (const s of rows) {
-        show(`${s.paper_id}\n  授權：${s.license.label}（${s.license.source === 'user' ? '使用者指定；' : ''}${s.agent_allowed ? '可由 agent 翻譯' : '只能用翻譯工具翻譯'}）\n  進度：${s.progress.done} / ${s.progress.total} 段，待翻約 ${s.pending_chars} 字元${s.engines.length ? `\n  譯者：${s.engines.join('、')}` : ''}`);
+        show(`${s.paper_id}\n  授權：${s.license.label}（${s.license.source === 'user' ? '使用者指定；' : ''}${s.agent_allowed ? '可由 agent 翻譯' : '只能用翻譯工具翻譯'}）\n  進度：${s.progress.done} / ${s.progress.total} 段，待翻約 ${s.pending_chars} 字元${s.rejected ? `\n  被翻譯工具退回：${s.rejected} 段（再翻一次要加 --retry-rejected）` : ''}${s.engines.length ? `\n  譯者：${s.engines.join('、')}` : ''}`);
       }
       return undefined;
     }
@@ -116,18 +119,19 @@ async function fulltextCommand([sub, id, file], flags, json) {
       return show(fulltext.pendingUnits(id, { limit: Number(flags.limit) || 20 }));
     }
     case 'apply': {
-      if (!id || !file) throw new Error('用法：fulltext apply <id> <file.json>（內容：[{"key": "...", "text": "..."}]）');
-      const items = JSON.parse(fs.readFileSync(file === '-' ? 0 : file, 'utf8'));
-      const result = fulltext.applyAgentTranslations(id, items);
+      if (!id || !file) throw new Error('用法：fulltext apply <id> <file.json | ->（內容：[{"key": "...", "text": "..."}]，或 {"items": [...], "glossary": {"英文術語": "中文"}}）');
+      const input = JSON.parse(fs.readFileSync(file === '-' ? 0 : file, 'utf8'));
+      const result = fulltext.applyAgentTranslations(id, input);
       if (result.rejected.length) process.exitCode = 1;
       return show(result);
     }
     case 'translate': {
-      if (!id) throw new Error('用法：fulltext translate <id> [--engine deepl|openai] [--limit n] [--dry-run]');
+      if (!id) throw new Error('用法：fulltext translate <id> [--engine deepl|openai] [--limit n] [--dry-run] [--retry-rejected]');
       const result = await translateWithEngine(id, {
         engine: typeof flags.engine === 'string' ? flags.engine : undefined,
         limit: flags.limit ? Number(flags.limit) : undefined,
         dryRun: Boolean(flags['dry-run']),
+        retryRejected: Boolean(flags['retry-rejected']),
       });
       if (result.stopped) process.exitCode = 1;
       return show(result);

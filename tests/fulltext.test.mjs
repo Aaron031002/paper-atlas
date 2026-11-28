@@ -241,3 +241,113 @@ test('a resumed batch comes with the translated paragraphs just before it', () =
   assert.ok(Array.isArray(batch.previous));
   for (const p of batch.previous) assert.ok(p.text && p.zh);
 });
+
+// ---------- what the translator is told about each paragraph ----------
+
+const UNITS_ID = 'vaswani2017-attention';
+
+test('each pending unit says what it is and what its placeholders stand for', async () => {
+  await ft.importFulltext(UNITS_ID, { html: MINI, license: CC_BY, fetchImpl: noNetwork });
+  const { units } = ft.pendingUnits(UNITS_ID, { limit: 100 });
+  const byText = (start) => units.find((u) => u.text.startsWith(start));
+  assert.equal(byText('A Tiny Paper').kind, 'title');
+  assert.equal(byText('Introduction').kind, 'heading');
+  assert.equal(byText('First, widgets').kind, 'list-item');
+  assert.equal(byText('Widgets are made up').kind, 'footnote');
+  const caption = byText('A widget with');
+  assert.equal(caption.kind, 'caption');
+  assert.equal(caption.label, 'Figure 1');
+  assert.equal(byText('Small widgets win').kind, 'paragraph');
+  const intro = byText('Widgets matter');
+  assert.deepEqual(Object.keys(intro.placeholders).sort(), ['⟦1⟧', '⟦2⟧', '⟦3⟧', '⟦4⟧']);
+  for (const hint of Object.values(intro.placeholders)) assert.match(hint, /^(math|cite|code|note)\b/);
+  assert.equal(byText('Introduction').placeholders, undefined);
+});
+
+test('a glossary sent with translations comes back with every later batch', () => {
+  const { units } = ft.pendingUnits(UNITS_ID, { limit: 2 });
+  const items = units.map((u) => ({ key: u.key, text: `譯${u.text.match(/⟦\d+⟧/g)?.join(' ') || ''}` }));
+  const result = ft.applyAgentTranslations(UNITS_ID, { items, glossary: { widget: '小工具' } });
+  assert.equal(result.saved, 2);
+  ft.applyAgentTranslations(UNITS_ID, { items: [], glossary: { 'weight': '重量' } });
+  assert.deepEqual(ft.pendingUnits(UNITS_ID, { limit: 1 }).glossary, { widget: '小工具', weight: '重量' });
+  assert.throws(() => ft.applyAgentTranslations(UNITS_ID, { items: [], glossary: ['widget'] }), /glossary/);
+});
+
+test('a unit can be kept in the original, and that ends the loop', () => {
+  const before = ft.pendingUnits(UNITS_ID, { limit: 1 });
+  const [unit] = before.units;
+  const result = ft.applyAgentTranslations(UNITS_ID, [{ key: unit.key, keep: true }]);
+  assert.equal(result.saved, 1);
+  assert.equal(ft.pendingUnits(UNITS_ID, { limit: 1 }).remaining, before.remaining - 1);
+  const block = ft.readerData(UNITS_ID).blocks.find((b) => b.text === unit.text || b.caption === unit.text);
+  assert.ok(block.zh.text === unit.text || block.zh.caption === unit.text);
+});
+
+test('previous context is made of paragraphs, not headings', () => {
+  let batch = ft.pendingUnits(UNITS_ID, { limit: 100 });
+  const items = batch.units.slice(0, -1).map((u) => ({ key: u.key, text: `譯${u.text.match(/⟦\d+⟧/g)?.join(' ') || ''}` }));
+  ft.applyAgentTranslations(UNITS_ID, items);
+  batch = ft.pendingUnits(UNITS_ID, { limit: 5 });
+  assert.ok(batch.previous.length > 0);
+  for (const p of batch.previous) assert.notEqual(p.kind, 'heading');
+});
+
+test('status and dry run count the same characters', async () => {
+  const id = 'brown2020-gpt3';
+  await ft.importFulltext(id, { html: MINI, fetchImpl: noNetwork });
+  const dry = await engines.translateWithEngine(id, { engine: 'deepl', dryRun: true, settings: { deepl: {} }, env: {} });
+  assert.equal(ft.fulltextStatus(id).pending_chars, dry.chars);
+});
+
+// ---------- translation tools: failures that should not cost the user twice ----------
+
+test('DeepL: a paragraph it refuses is isolated, remembered, and not sent again', async () => {
+  const id = 'chen2023-rgb';
+  await ft.importFulltext(id, { html: MINI, fetchImpl: noNetwork });
+  const bad = ft.pendingUnits(id, { limit: 100, forAgent: false }).units.find((u) => u.text.startsWith('Small widgets'));
+  const sent = [];
+  const fakeDeepl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    sent.push(...body.text);
+    if (body.text.some((t) => t.startsWith('Small widgets'))) return jsonResponse(400, { message: 'Tag handling parsing failed' });
+    return jsonResponse(200, { translations: body.text.map((t) => ({ text: `譯：${t}` })) });
+  };
+  const opts = { engine: 'deepl', fetchImpl: fakeDeepl, settings: { deepl: {} }, env: { DEEPL_API_KEY: 'k:fx' }, wait: async () => {} };
+  const first = await engines.translateWithEngine(id, opts);
+  assert.equal(first.stopped, null);
+  assert.equal(first.rejected.length, 1);
+  assert.equal(first.rejected[0].key, bad.key);
+  assert.equal(ft.fulltextStatus(id).rejected, 1);
+  assert.equal(first.remaining_after, 1);
+
+  sent.length = 0;
+  const again = await engines.translateWithEngine(id, opts);
+  assert.equal(sent.length, 0, 'the refused paragraph is not paid for twice');
+  assert.equal(again.units, 0);
+
+  const retried = await engines.translateWithEngine(id, { ...opts, retryRejected: true });
+  assert.deepEqual(sent, [engines.toDeeplXml(bad.text)]);
+  assert.equal(retried.rejected.length, 1);
+});
+
+test('OpenAI-compatible endpoint: a dropped connection keeps finished work and resumes', async () => {
+  const id = 'saadfalcon2023-ares';
+  await ft.importFulltext(id, { html: MINI, fetchImpl: noNetwork });
+  let calls = 0;
+  const flaky = async (url, init) => {
+    calls += 1;
+    if (calls > 2) throw Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNRESET' } });
+    const text = JSON.parse(init.body).messages[1].content;
+    return jsonResponse(200, { choices: [{ message: { content: `譯：${text}` } }] });
+  };
+  const opts = { engine: 'openai', fetchImpl: flaky, settings: { openai: { model: 'm' } }, env: {}, wait: async () => {} };
+  const result = await engines.translateWithEngine(id, opts);
+  assert.equal(result.translated, 2);
+  assert.match(result.stopped, /ECONNRESET/);
+  assert.equal(ft.fulltextStatus(id).progress.done, 2);
+  calls = 0;
+  const resumed = await engines.translateWithEngine(id, { ...opts, limit: 1 });
+  assert.equal(resumed.translated, 1);
+  assert.equal(ft.fulltextStatus(id).progress.done, 3);
+});

@@ -2,8 +2,9 @@
 // OpenAI-compatible chat endpoint (Ollama, LM Studio, a hosted API). These are
 // the only way to translate papers whose license does not allow the agent to.
 // Keys come from environment variables only and are never written to a file.
-import { pendingUnits, saveUnitTranslations, translationSettings } from './index.mjs';
+import { pendingUnits, saveUnitTranslations, rememberRejected, translationSettings } from './index.mjs';
 import { PLACEHOLDER_RE } from './extract.mjs';
+import { charsOf } from './store.mjs';
 
 const MAX_BATCH_TEXTS = 50;
 const MAX_BATCH_BYTES = 60 * 1024; // well under DeepL's 128 KiB request limit
@@ -59,17 +60,17 @@ function batches(units) {
   return out;
 }
 
-async function postJson(fetchImpl, url, headers, body, { retries = 3 } = {}) {
+async function postJson(fetchImpl, url, headers, body, { retries = 3, wait = sleep } = {}) {
   for (let attempt = 0; ; attempt += 1) {
     let res;
     try {
       res = await fetchImpl(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
     } catch (error) {
-      if (attempt < retries) { await sleep(1000 * 2 ** attempt); continue; }
+      if (attempt < retries) { await wait(1000 * 2 ** attempt); continue; }
       return { error: `連不到 ${new URL(url).host}（${error.cause?.code || error.message}）` };
     }
     if (res.ok) return { data: await res.json() };
-    if (RETRY_STATUSES.has(res.status) && attempt < retries) { await sleep(1000 * 2 ** attempt); continue; }
+    if (RETRY_STATUSES.has(res.status) && attempt < retries) { await wait(1000 * 2 ** attempt); continue; }
     return { status: res.status, error: (await res.text().catch(() => '')).slice(0, 300) };
   }
 }
@@ -88,14 +89,16 @@ async function deeplUsage(key, settings, fetchImpl) {
   } catch { return null; }
 }
 
-async function translateDeepl(id, units, { settings, env, fetchImpl }) {
+async function translateDeepl(id, units, { settings, env, fetchImpl, wait }) {
   const key = env.DEEPL_API_KEY;
   if (!key) {
     throw new Error('沒有設定 DEEPL_API_KEY 環境變數。到 https://www.deepl.com/pro-api 申請金鑰（免費方案即可），在執行指令前設定，例如 macOS / Linux：export DEEPL_API_KEY=你的金鑰；Windows PowerShell：$env:DEEPL_API_KEY="你的金鑰"。');
   }
   const url = `${deeplEndpoint(key, settings)}/v2/translate`;
   const result = { engine: 'deepl', translated: 0, rejected: [], stopped: null };
-  for (const batch of batches(units)) {
+
+  // Returns false when the run has to stop.
+  const send = async (batch) => {
     const body = {
       text: batch.map((u) => toDeeplXml(u.text)),
       source_lang: 'EN',
@@ -105,22 +108,39 @@ async function translateDeepl(id, units, { settings, env, fetchImpl }) {
       ignore_tags: ['x'],
       ...(settings.deepl?.formality ? { formality: settings.deepl.formality } : {}),
     };
-    const { data, status, error } = await postJson(fetchImpl, url, { Authorization: `DeepL-Auth-Key ${key}` }, body);
+    const { data, status, error } = await postJson(fetchImpl, url, { Authorization: `DeepL-Auth-Key ${key}` }, body, { wait });
+    if (!data && status === 400) {
+      // DeepL refused something in this batch. Split it until the paragraph at fault is
+      // found, so one odd paragraph does not block the whole paper.
+      if (batch.length > 1) {
+        const half = Math.ceil(batch.length / 2);
+        return (await send(batch.slice(0, half))) && send(batch.slice(half));
+      }
+      const refused = [{ key: batch[0].key, reason: `DeepL 無法處理這段（HTTP 400）：${error}` }];
+      rememberRejected(id, refused, 'deepl');
+      result.rejected.push(...refused);
+      return true;
+    }
     if (!data) {
       result.stopped = status === 456 ? 'DeepL 的額度用完了（HTTP 456）。已翻好的段落都已存下，額度恢復後再執行一次會從中斷處繼續。'
         : status === 403 ? 'DeepL 拒絕了金鑰（HTTP 403）。請確認 DEEPL_API_KEY 是否正確，免費金鑰結尾是 :fx。'
         : `DeepL 回應錯誤${status ? `（HTTP ${status}）` : ''}：${error}。已翻好的段落都已存下。`;
-      break;
+      return false;
     }
     const items = batch.map((u, i) => ({ key: u.key, text: fromDeeplXml(data.translations?.[i]?.text || '') }));
-    const saved = saveUnitTranslations(id, items, { engine: 'deepl' });
+    const saved = saveUnitTranslations(id, items, { engine: 'deepl', remember: true });
     result.translated += saved.saved;
     result.rejected.push(...saved.rejected);
+    return true;
+  };
+
+  for (const batch of batches(units)) {
+    if (!(await send(batch))) break;
   }
   return result;
 }
 
-async function translateOpenAI(id, units, { settings, env, fetchImpl, title }) {
+async function translateOpenAI(id, units, { settings, env, fetchImpl, title, wait }) {
   const base = (settings.openai?.base_url || 'http://localhost:11434/v1').replace(/\/$/, '');
   const model = settings.openai?.model;
   if (!model) {
@@ -136,17 +156,21 @@ async function translateOpenAI(id, units, { settings, env, fetchImpl, title }) {
         { role: 'system', content: `${ENGINE_SYSTEM_PROMPT}\n論文：${title}${unit.section ? `\n目前章節：${unit.section}` : ''}${extra}` },
         { role: 'user', content: unit.text },
       ],
-    }, { retries: 2 });
+    }, { retries: 2, wait });
     let reply = await ask();
     if (!reply.data) {
       result.stopped = `翻譯端點回應錯誤${reply.status ? `（HTTP ${reply.status}）` : ''}：${reply.error}。已翻好的段落都已存下。`;
       break;
     }
-    let saved = saveUnitTranslations(id, [{ key: unit.key, text: cleanModelOutput(reply.data.choices?.[0]?.message?.content) }], { engine: 'openai', model });
+    const answer = (r) => [{ key: unit.key, text: cleanModelOutput(r.data.choices?.[0]?.message?.content) }];
+    let saved = saveUnitTranslations(id, answer(reply), { engine: 'openai', model });
     if (saved.rejected.length && /佔位符/.test(saved.rejected[0].reason)) {
       // One retry with the problem spelled out; small local models often drop a placeholder.
       reply = await ask(`\n上一次的譯文${saved.rejected[0].reason}。這次務必保留全部的 ⟦n⟧。`);
-      if (reply.data) saved = saveUnitTranslations(id, [{ key: unit.key, text: cleanModelOutput(reply.data.choices?.[0]?.message?.content) }], { engine: 'openai', model });
+      if (reply.data) saved = saveUnitTranslations(id, answer(reply), { engine: 'openai', model, remember: true });
+      else rememberRejected(id, saved.rejected, 'openai');
+    } else if (saved.rejected.length) {
+      rememberRejected(id, saved.rejected, 'openai');
     }
     result.translated += saved.saved;
     result.rejected.push(...saved.rejected);
@@ -159,17 +183,22 @@ async function translateOpenAI(id, units, { settings, env, fetchImpl, title }) {
  * any license: this is the user's own tool, used for their own reading.
  * Progress is saved as it goes, so an interrupted run resumes where it stopped.
  */
-export async function translateWithEngine(id, { engine, limit, dryRun = false, fetchImpl = globalThis.fetch, env = process.env, settings = translationSettings() } = {}) {
+export async function translateWithEngine(id, {
+  engine, limit, dryRun = false, retryRejected = false,
+  fetchImpl = globalThis.fetch, env = process.env, settings = translationSettings(), wait = sleep,
+} = {}) {
   const chosen = engine || settings.engine || 'deepl';
   if (!['deepl', 'openai'].includes(chosen)) throw new Error(`不支援的翻譯工具「${chosen}」，可用：deepl、openai（OpenAI 相容端點，例如 Ollama）。`);
-  const pending = pendingUnits(id, { limit: Number.isFinite(limit) ? limit : Infinity, forAgent: false });
+  // Paragraphs a tool already refused are skipped unless asked: sending them again usually fails again, and costs again.
+  const pending = pendingUnits(id, { limit: Number.isFinite(limit) ? limit : Infinity, forAgent: false, skipRejected: !retryRejected });
   const units = pending.units;
-  const chars = units.reduce((sum, u) => sum + u.text.replace(PLACEHOLDER_RE, '').length, 0);
+  const chars = units.reduce((sum, u) => sum + charsOf(u.text), 0);
+  const skipped = retryRejected ? 0 : pending.remaining - pendingUnits(id, { limit: Infinity, forAgent: false, skipRejected: true }).units.length;
   if (dryRun || !units.length) {
     const usage = chosen === 'deepl' && env.DEEPL_API_KEY && units.length ? await deeplUsage(env.DEEPL_API_KEY, settings, fetchImpl) : null;
-    return { engine: chosen, dry_run: dryRun, units: units.length, remaining: pending.remaining, chars, deepl_usage: usage };
+    return { engine: chosen, dry_run: dryRun, units: units.length, remaining: pending.remaining, skipped_rejected: skipped, chars, deepl_usage: usage };
   }
   const run = chosen === 'deepl' ? translateDeepl : translateOpenAI;
-  const result = await run(id, units, { settings, env, fetchImpl, title: pending.title });
-  return { ...result, units: units.length, chars, remaining_after: pendingUnits(id, { limit: 0, forAgent: false }).remaining };
+  const result = await run(id, units, { settings, env, fetchImpl, title: pending.title, wait });
+  return { ...result, units: units.length, chars, skipped_rejected: skipped, remaining_after: pendingUnits(id, { limit: 0, forAgent: false }).remaining };
 }

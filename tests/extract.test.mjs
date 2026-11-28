@@ -111,3 +111,9 @@ test('real arXiv HTML pages', { skip: !fixtureDir && 'set ATLAS_FIXTURES to run'
     }
   }
 });
+
+test('a \\thanks footnote in the title stays out of the title text', () => {
+  const html = '<article class="ltx_document"><h1 class="ltx_title ltx_title_document">Widgets Rule<span class="ltx_note ltx_role_thanks"><sup class="ltx_note_mark">†</sup><span class="ltx_note_outer"><span class="ltx_note_content"><sup class="ltx_note_mark">†</sup>Work done at Acme.</span></span></span></h1><div class="ltx_para"><p class="ltx_p">One.</p></div></article>';
+  const { title } = extractBlocks(parseHtml(html), { pageUrl: 'https://arxiv.org/html/x' });
+  assert.equal(title, 'Widgets Rule');
+});

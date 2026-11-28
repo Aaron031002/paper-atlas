@@ -12,6 +12,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - run: node --test
       # Fails on format errors, duplicate papers, and relations to papers that do not exist.
       - run: node scripts/atlas.mjs validate
       - run: node scripts/atlas.mjs build

@@ -53,6 +53,18 @@ export const placeholdersOf = (text) => [...String(text).matchAll(PLACEHOLDER_RE
 export const needsTranslation = (text) => /[A-Za-z]{2,}/.test(text.replace(PLACEHOLDER_RE, ''));
 
 /** Every translatable piece of text, in reading order. The same text in two places shares one key. */
+/** What a unit is, so a translator knows a heading from a caption from body text. */
+function kindOf(block, field) {
+  if (field === 'caption') return 'caption';
+  if (block.type === 'heading') return block.level === 0 ? 'title' : 'heading';
+  if (block.type === 'footnote') return 'footnote';
+  if (block.type === 'paragraph' && block.list) return 'list-item';
+  return 'paragraph';
+}
+
+/** Characters a translator is paid for: the text without its placeholders. */
+export const charsOf = (text) => String(text).replace(PLACEHOLDER_RE, '').length;
+
 export function unitsOf(source) {
   const units = [];
   let section = '';
@@ -62,7 +74,7 @@ export function unitsOf(source) {
       if (block.type === 'code' && field === 'text') continue;
       const text = block[field];
       if (typeof text !== 'string' || !text) continue;
-      units.push({ key: unitKey(text), block: block.id, field, text, section, auto: !needsTranslation(text) });
+      units.push({ key: unitKey(text), block: block.id, field, kind: kindOf(block, field), text, section, auto: !needsTranslation(text) });
     }
   }
   return units;

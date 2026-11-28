@@ -173,9 +173,11 @@ export function extractBlocks(root, { pageUrl } = {}) {
 
   function heading(node, ctx) {
     if (hasClass(node, 'ltx_title_document')) {
-      const { text, inline } = inlineOf(node.children);
-      title = clean(textOf(node));
+      const { text, inline, notes } = inlineOf(node.children);
+      // The plain title leaves out \thanks footnotes; their text follows as a footnote block.
+      title = clean(text.replace(PLACEHOLDER_RE, (_, n) => (inline[n]?.type === 'note' ? '' : inline[n]?.text || inline[n]?.tex || '')));
       push({ type: 'heading', level: 0, number: '', text, inline });
+      pushNotes(notes);
       return;
     }
     const tagSpan = node.children.find((c) => c.tag && hasClass(c, 'ltx_tag'));

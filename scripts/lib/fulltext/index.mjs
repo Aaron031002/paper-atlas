@@ -10,7 +10,7 @@ import { extractBlocks } from './extract.mjs';
 import { classifyLicense, detectLicense } from './license.mjs';
 import {
   hasSource, loadSource, saveSource, loadTranslations, saveTranslations, listFulltexts,
-  unitsOf, progressOf, placeholdersOf,
+  unitsOf, progressOf, placeholdersOf, charsOf,
 } from './store.mjs';
 
 export { listFulltexts };
@@ -116,7 +116,14 @@ function statusOf(id) {
   const translations = loadTranslations(id);
   const units = unitsOf(source);
   const pendingKeys = new Set(units.filter((u) => !u.auto && !translations.entries[u.key]).map((u) => u.key));
-  const pendingChars = units.filter((u) => pendingKeys.has(u.key)).reduce((sum, u, i, arr) => (arr.findIndex((v) => v.key === u.key) === i ? sum + u.text.length : sum), 0);
+  const counted = new Set();
+  let pendingChars = 0;
+  for (const u of units) {
+    if (!pendingKeys.has(u.key) || counted.has(u.key)) continue;
+    counted.add(u.key);
+    pendingChars += charsOf(u.text);
+  }
+  const rejected = Object.keys(translations.rejected || {}).filter((k) => pendingKeys.has(k)).length;
   const engines = [...new Set(Object.values(translations.entries).map((e) => e.engine))];
   return {
     paper_id: id,
@@ -126,6 +133,7 @@ function statusOf(id) {
     blocks: source.blocks.length,
     progress: progressOf(source, translations),
     pending_chars: pendingChars,
+    rejected,
     engines,
     agent_allowed: source.license.class === 'open',
   };
@@ -137,38 +145,72 @@ export function fulltextStatus(id) {
   return listFulltexts().map(statusOf);
 }
 
+/** What each ⟦n⟧ in a unit stands for, so the translator can place it. */
+function placeholderHints(block, text) {
+  const hints = {};
+  const short = (value) => {
+    const one = String(value || '').replace(/\s+/g, ' ').trim();
+    return one.length > 60 ? `${one.slice(0, 57)}…` : one;
+  };
+  for (const n of placeholdersOf(text)) {
+    const item = block?.inline?.[n];
+    if (!item) continue;
+    hints[`⟦${n}⟧`] = item.type === 'math' ? `math: ${short(item.tex)}`
+      : item.type === 'cite' ? `cite: ${short(item.text)}`
+      : item.type === 'code' ? `code: ${short(item.text)}`
+      : 'note: footnote marker';
+  }
+  return Object.keys(hints).length ? hints : undefined;
+}
+
 /**
- * Untranslated units for the agent, in reading order, each text once.
- * Refuses papers whose license does not allow the agent to translate them.
+ * Untranslated units in reading order, each text once.
+ * forAgent: refuse papers whose license does not allow the agent to translate them.
+ * skipRejected: leave out units a translation tool already refused (so they are not paid for twice).
  */
-export function pendingUnits(id, { limit = 20, forAgent = true } = {}) {
+export function pendingUnits(id, { limit = 20, forAgent = true, skipRejected = false } = {}) {
   const source = loadSource(id);
   if (forAgent && source.license.class !== 'open') {
     throw new Error(`「${id}」的授權是「${source.license.label}」，不能由 agent 翻譯。請改用使用者設定的翻譯工具：node scripts/atlas.mjs fulltext translate ${id}（DeepL 或本機模型）。`);
   }
   const translations = loadTranslations(id);
+  const blocks = new Map(source.blocks.map((b) => [b.id, b]));
   const seen = new Set();
   const pending = [];
   const all = unitsOf(source);
+  let remaining = 0;
   let firstPending = -1;
   all.forEach((unit, i) => {
     if (unit.auto || translations.entries[unit.key] || seen.has(unit.key)) return;
-    if (firstPending === -1) firstPending = i;
     seen.add(unit.key);
-    pending.push({ key: unit.key, section: unit.section, text: unit.text });
+    remaining += 1;
+    if (skipRejected && translations.rejected?.[unit.key]) return;
+    if (firstPending === -1) firstPending = i;
+    const block = blocks.get(unit.block);
+    pending.push({
+      key: unit.key,
+      kind: unit.kind,
+      ...(unit.kind === 'caption' && block?.label ? { label: block.label } : {}),
+      section: unit.section,
+      text: unit.text,
+      ...(placeholderHints(block, unit.text) ? { placeholders: placeholderHints(block, unit.text) } : {}),
+    });
   });
   // The translated paragraphs just before this batch, so a resumed translation keeps the same wording.
   const previous = [];
   for (let i = firstPending - 1; i >= 0 && previous.length < 4; i -= 1) {
-    const entry = !all[i].auto && translations.entries[all[i].key];
-    if (entry) previous.unshift({ text: all[i].text, zh: entry.text });
+    const unit = all[i];
+    if (unit.auto || unit.kind === 'heading' || unit.kind === 'title') continue;
+    const entry = translations.entries[unit.key];
+    if (entry && !entry.keep) previous.unshift({ kind: unit.kind, text: unit.text, zh: entry.text });
   }
   return {
     paper_id: id,
     title: source.title,
     license: source.license,
     progress: progressOf(source, translations),
-    remaining: pending.length,
+    remaining,
+    glossary: translations.glossary || {},
     previous,
     units: pending.slice(0, limit),
   };
@@ -187,10 +229,11 @@ export function rejectReason(sourceText, translated) {
 }
 
 /**
- * Save translations. Each item is { key, text }. Items that fail the checks are
- * returned in `rejected` and not saved; the rest are saved even if some fail.
+ * Save translations. Each item is { key, text } or { key, keep: true } (show the
+ * original unchanged). Items that fail the checks are returned in `rejected` and
+ * not saved; the rest are saved even if some fail.
  */
-export function saveUnitTranslations(id, items, { engine, model } = {}) {
+export function saveUnitTranslations(id, items, { engine, model, remember = false } = {}) {
   const source = loadSource(id);
   const byKey = new Map(unitsOf(source).map((u) => [u.key, u]));
   const translations = loadTranslations(id);
@@ -199,23 +242,56 @@ export function saveUnitTranslations(id, items, { engine, model } = {}) {
   for (const item of items) {
     const unit = byKey.get(item?.key);
     if (!unit) { rejected.push({ key: item?.key, reason: '找不到這個 key（可能論文已重新匯入）' }); continue; }
-    const text = typeof item.text === 'string' ? item.text.replace(/\s*\n+\s*/g, ' ').trim() : item.text;
-    const reason = rejectReason(unit.text, text);
-    if (reason) { rejected.push({ key: item.key, reason }); continue; }
-    translations.entries[unit.key] = { text, engine, ...(model ? { model } : {}), at: new Date().toISOString() };
+    if (item.keep === true) {
+      translations.entries[unit.key] = { text: unit.text, keep: true, engine, at: new Date().toISOString() };
+    } else {
+      const text = typeof item.text === 'string' ? item.text.replace(/\s*\n+\s*/g, ' ').trim() : item.text;
+      const reason = rejectReason(unit.text, text);
+      if (reason) { rejected.push({ key: item.key, reason }); continue; }
+      translations.entries[unit.key] = { text, engine, ...(model ? { model } : {}), at: new Date().toISOString() };
+    }
+    if (translations.rejected) delete translations.rejected[unit.key];
     saved += 1;
   }
-  if (saved) saveTranslations(id, translations);
+  if (remember) addRejections(translations, rejected.filter((r) => byKey.has(r.key)), engine);
+  if (saved || (remember && rejected.length)) saveTranslations(id, translations);
   return { saved, rejected, progress: progressOf(source, translations) };
 }
 
-/** Translations written by the agent. Only for open-license papers. */
-export function applyAgentTranslations(id, items) {
+function addRejections(translations, rejected, engine) {
+  if (!rejected.length) return;
+  translations.rejected ||= {};
+  for (const r of rejected) translations.rejected[r.key] = { engine, reason: r.reason, at: new Date().toISOString() };
+}
+
+/** Remember paragraphs a translation tool refused, so later runs skip them unless asked to retry. */
+export function rememberRejected(id, rejected, engine) {
+  const translations = loadTranslations(id);
+  addRejections(translations, rejected, engine);
+  saveTranslations(id, translations);
+}
+
+/**
+ * Translations written by the agent. Only for open-license papers.
+ * `input` is an array of items, or { items, glossary } where glossary maps
+ * English terms to the Chinese chosen for them, kept for later batches.
+ */
+export function applyAgentTranslations(id, input) {
   const source = loadSource(id);
   if (source.license.class !== 'open') {
     throw new Error(`「${id}」的授權是「${source.license.label}」，不接受 agent 的翻譯。請改用 node scripts/atlas.mjs fulltext translate ${id}。`);
   }
-  if (!Array.isArray(items)) throw new Error('譯文必須是陣列：[{ "key": "...", "text": "..." }]');
+  const items = Array.isArray(input) ? input : input?.items;
+  const glossary = Array.isArray(input) ? undefined : input?.glossary;
+  if (!Array.isArray(items)) throw new Error('譯文必須是陣列 [{ "key": "...", "text": "..." }]，或 { "items": [...], "glossary": { "英文術語": "中文" } }');
+  if (glossary !== undefined) {
+    const valid = glossary && typeof glossary === 'object' && !Array.isArray(glossary)
+      && Object.entries(glossary).every(([k, v]) => k.trim() && typeof v === 'string' && v.trim());
+    if (!valid) throw new Error('glossary 必須是 { "英文術語": "中文譯名" } 的物件');
+    const translations = loadTranslations(id);
+    translations.glossary = { ...(translations.glossary || {}), ...glossary };
+    saveTranslations(id, translations);
+  }
   return saveUnitTranslations(id, items, { engine: 'agent' });
 }
 
